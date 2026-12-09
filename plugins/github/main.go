@@ -75,7 +75,7 @@ func main() {
 	}
 	resp, err := handle(forge, method)
 	if err != nil {
-		resp = response{Outcome: "failed", Reason: err.Error()}
+		resp.Outcome, resp.Reason = "failed", err.Error()
 	}
 	json.NewEncoder(os.Stdout).Encode(resp)
 }
@@ -188,14 +188,16 @@ func handle(req forgeRequest, method string) (response, error) {
 			return response{}, fmt.Errorf("creation did not return a pull request URL; inspect the forge")
 		}
 		req.PullRequest, req.URL = ref, url
+		created := response{State: "unverified", PullRequest: ref, URL: url}
 		v, err := inspectPR(repo, req)
 		if err != nil {
-			return response{}, err
+			return created, fmt.Errorf("pull request %s was created but could not be inspected: %w", url, err)
 		}
-		if v.BaseRefName != req.Target || v.HeadRefOid != req.Commit {
-			return response{}, fmt.Errorf("new pull request %s does not match the published head and base; inspect the forge", url)
+		if v.State != "OPEN" || v.BaseRefName != req.Target || v.HeadRefOid != req.Commit {
+			return created, fmt.Errorf("new pull request %s is not confirmed open on the published head and base; inspect the forge", url)
 		}
-		return response{Outcome: "ok", State: "created", PullRequest: ref, URL: url}, nil
+		created.Outcome, created.State = "ok", "created"
+		return created, nil
 	case "inspect_pr":
 		v, err := inspectPR(repo, req)
 		if err != nil {

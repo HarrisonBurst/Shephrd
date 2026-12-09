@@ -325,10 +325,13 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 			return nil, fault.New("landing_failed", "repository %s has no origin", req.Repo)
 		}
 		return PushResponse{Remote: remote}, nil
-	case "create_branch":
+	case "check_create_branch", "create_branch":
 		req, err := decode[CreateBranchRequest](body)
 		if err != nil {
 			return nil, err
+		}
+		if op == "check_create_branch" {
+			return StateResponse{State: "fresh"}, checkCreateBranch(req)
 		}
 		return struct{}{}, createBranch(req)
 	case "branch_tip":

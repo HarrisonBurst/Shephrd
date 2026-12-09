@@ -45,7 +45,7 @@ type CreateBranchRequest struct {
 	Commit string `json:"commit"`
 }
 
-func createBranch(req CreateBranchRequest) error {
+func checkCreateBranch(req CreateBranchRequest) error {
 	remote, err := gitcmd.Run(req.Repo, "remote", "get-url", "origin")
 	if err != nil || remote == "" || remote != req.Remote {
 		return fault.New("landing_failed", "repository origin changed during publication; inspect the remote before retrying")
@@ -62,6 +62,14 @@ func createBranch(req CreateBranchRequest) error {
 	if found != "" {
 		return fault.New("landing_failed", "%s already exists on origin; inspect the branch and any associated pull request", ref)
 	}
+	return nil
+}
+
+func createBranch(req CreateBranchRequest) error {
+	if err := checkCreateBranch(req); err != nil {
+		return err
+	}
+	ref := "refs/heads/" + req.Branch
 	out, err := gitcmd.Run(req.Repo, "-c", "remote.origin.mirror=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":", "origin", req.Commit+":"+ref)
 	if err != nil {
 		return fault.New("landing_failed", "create %s: %v; inspect the remote before proceeding", ref, err)

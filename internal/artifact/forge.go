@@ -98,7 +98,7 @@ func (s *Service) forge(ctx context.Context, landing config.Landing, t *coord.Ta
 	case "ok", "pending":
 		return &resp, nil
 	case "failed":
-		return nil, fault.New("landing_failed", "forge %s could not %s: %s", landing.Forge, req.Operation, resp.Reason)
+		return &resp, fault.New("landing_failed", "forge %s could not %s: %s", landing.Forge, req.Operation, resp.Reason)
 	}
 	return nil, fault.New("plugin_failed", "forge %s answered %s with outcome %q", landing.Forge, req.Operation, resp.Outcome)
 }
@@ -233,6 +233,14 @@ func (s *Service) deliverPullRequest(ctx context.Context, c coord.Caller, t *coo
 	if fresh.Outcome != "ok" || fresh.State != "fresh" || fresh.PullRequest != "" || fresh.URL != "" {
 		return nil, fault.New("landing_failed", "forge %s did not establish fresh pull request history for %s", landing.Forge, art.Branch)
 	}
+	push := execution.CreateBranchRequest{Repo: repo, Remote: remote.Remote, Branch: art.Branch, Commit: art.Commit}
+	var preflight execution.StateResponse
+	if err := host.Call(ctx, "check_create_branch", push, &preflight); err != nil {
+		return nil, err
+	}
+	if preflight.State != "fresh" {
+		return nil, fault.New("landing_failed", "repository host did not confirm that it can create %s safely", art.Branch)
+	}
 	err = s.DB.Write(ctx, func(tx *store.Tx) error {
 		current, err := coord.Load(tx, t.ID)
 		if err != nil {
@@ -252,14 +260,24 @@ func (s *Service) deliverPullRequest(ctx context.Context, c coord.Caller, t *coo
 	if err != nil {
 		return nil, err
 	}
-	if err := host.Call(ctx, "create_branch", execution.CreateBranchRequest{
-		Repo: repo, Remote: remote.Remote, Branch: art.Branch, Commit: art.Commit,
-	}, nil); err != nil {
+	if err := host.Call(ctx, "create_branch", push, nil); err != nil {
 		return nil, err
 	}
 	req.Operation, req.Target = "create_pr", target
 	published, err := s.forge(ctx, landing, t, req)
 	if err != nil {
+		if published != nil && published.State == "unverified" && published.PullRequest != "" && published.URL != "" {
+			writeErr := s.DB.Write(ctx, func(tx *store.Tx) error {
+				_, err := tx.Emit("pull_request.creation_unverified", c.String(), t.ID, art.Attempt, 0, map[string]string{
+					"artifact": art.Ref, "branch": art.Branch, "target": target, "pull_request": published.PullRequest, "url": published.URL,
+				})
+				return err
+			})
+			if writeErr != nil {
+				return nil, fault.New("landing_failed", "%v; could not record the unverified pull request identity: %v", err, writeErr)
+			}
+			return nil, fault.As(err).WithNext("task", "show", t.Ref)
+		}
 		return nil, err
 	}
 	if published.Outcome != "ok" || published.State != "created" || published.PullRequest == "" || published.URL == "" {
@@ -311,7 +329,7 @@ func remoteFingerprint(remote string) string {
 
 func checkFirstPublication(q coord.Querier, t *coord.Task, art *Artifact) error {
 	var seen bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM landings WHERE task = ? AND mode = 'pull_request')
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM landings WHERE task = ? AND mode = 'pull_request' AND (outcome != 'failed' OR pull_request != ''))
 		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND attempt = ? AND name = 'pull_request.publication_started')`,
 		t.ID, t.ID, art.Attempt).Scan(&seen)
 	if err != nil {
@@ -339,6 +357,9 @@ func (s *Service) existingPullRequest(ctx context.Context, c coord.Caller, t *co
 	if observed.State != "open" || observed.Head == "" || observed.Target == "" {
 		return nil, fault.New("landing_failed", "pull request %s is not confirmed open; inspect it on the forge", observed.URL)
 	}
+	if observed.Head != art.Commit {
+		return nil, fault.New("landing_failed", "pull request %s does not match the current sealed commit; inspect its head on the forge", observed.URL)
+	}
 	pr := &PullRequest{Ref: observed.PullRequest, URL: observed.URL, Target: observed.Target, State: "open"}
 	out := &Delivered{Task: t, Artifact: art, PullRequest: pr, Released: []string{}, Retained: []string{}}
 	if landing.Merge != "shephrd" {
@@ -361,8 +382,8 @@ func (s *Service) existingPullRequest(ctx context.Context, c coord.Caller, t *co
 	if err != nil {
 		return nil, err
 	}
-	if observed.Head != art.Commit || observed.Target != target {
-		return nil, fault.New("landing_failed", "pull request %s does not match the sealed head and expected base; inspect it on the forge", pr.URL)
+	if observed.Target != target {
+		return nil, fault.New("landing_failed", "pull request %s does not match the expected base; inspect it on the forge", pr.URL)
 	}
 	if err := s.DB.Write(ctx, func(tx *store.Tx) error {
 		current, err := coord.Load(tx, t.ID)

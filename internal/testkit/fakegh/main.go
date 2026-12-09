@@ -99,10 +99,16 @@ func main() {
 		}
 		checkBase(flags["repo"], flags["base"])
 		p := pr{Number: len(prs) + 1, Repo: flags["repo"], Head: flags["head"], Base: flags["base"], Title: flags["title"], Body: flags["body"], IsDraft: flags["draft"] == "true", State: "OPEN"}
+		if _, err := os.Stat(filepath.Join(dir, "create-closed")); err == nil {
+			p.State = "CLOSED"
+		}
 		prs = append(prs, p)
 		save(prs)
 		fmt.Println(url(p))
 	case "view":
+		if _, err := os.Stat(filepath.Join(dir, "view-unavailable")); err == nil {
+			fail("pull request inspection unavailable")
+		}
 		p := find()
 		mergeable := "MERGEABLE"
 		if _, err := os.Stat(filepath.Join(dir, "blocked")); err == nil {
