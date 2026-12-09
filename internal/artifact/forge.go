@@ -330,8 +330,9 @@ func remoteFingerprint(remote string) string {
 func checkFirstPublication(q coord.Querier, t *coord.Task, art *Artifact) error {
 	var seen bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM landings WHERE task = ? AND mode = 'pull_request' AND (outcome != 'failed' OR pull_request != ''))
+		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND name = 'pull_request.creation_unverified')
 		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND attempt = ? AND name = 'pull_request.publication_started')`,
-		t.ID, t.ID, art.Attempt).Scan(&seen)
+		t.ID, t.ID, t.ID, art.Attempt).Scan(&seen)
 	if err != nil {
 		return err
 	}

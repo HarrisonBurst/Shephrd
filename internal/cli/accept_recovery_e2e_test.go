@@ -158,9 +158,17 @@ func TestAcceptPreservesUnverifiedCreationIdentity(t *testing.T) {
 			}
 			f.Refused("landing_failed", "task", "accept", "t_1")
 			writes(attemptRef, "create")
-			if prs := f.pullRequests(t); len(prs) != 1 {
-				t.Fatalf("accept duplicated the PR: %v", prs)
+			f.OK("task", "retry", "t_1")
+			f.WaitState("t_1", "done")
+			if art := f.OK("task", "show", "t_1")["artifact"].(map[string]any); art["attempt"] != float64(2) || art["branch"] != "shephrd/t_1/2" {
+				t.Fatalf("expected a sealed result on the next attempt branch: %v", art)
 			}
+			r = f.Run("", "task", "accept", "t_1")
+			writes(attemptRef, "create")
+			if prs := f.pullRequests(t); len(prs) != 1 {
+				t.Errorf("accept duplicated the PR: %v", prs)
+			}
+			r.Refusal(t, "landing_failed")
 		})
 	}
 }
