@@ -36,7 +36,8 @@ type forgeRequest struct {
 	BodyExplicit  bool   `json:"body_explicit"`
 	Draft         bool   `json:"draft"`
 	DraftExplicit bool   `json:"draft_explicit"`
-	RequireNew    bool   `json:"require_new"`
+	Commit        string `json:"commit"`
+	URL           string `json:"url"`
 }
 
 type response struct {
@@ -47,9 +48,11 @@ type response struct {
 	State       string `json:"state,omitempty"`
 	MergeCommit string `json:"merge_commit,omitempty"`
 	Head        string `json:"head,omitempty"`
+	Target      string `json:"target,omitempty"`
 }
 
-var githubRemote = regexp.MustCompile(`github\.com[:/]([^/]+)/([^/]+?)(\.git)?$`)
+var githubRemote = regexp.MustCompile(`^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+?)(\.git)?$`)
+var prNumber = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 func main() {
 	var req request
@@ -77,11 +80,14 @@ func main() {
 	json.NewEncoder(os.Stdout).Encode(resp)
 }
 
-func repoSlug(remote string) string {
+func repoSlug(remote string) (string, error) {
 	if m := githubRemote.FindStringSubmatch(remote); m != nil {
-		return m[1] + "/" + m[2]
+		return "github.com/" + m[1] + "/" + m[2], nil
 	}
-	return remote
+	if path.IsAbs(remote) {
+		return remote, nil
+	}
+	return "", fmt.Errorf("cannot identify a GitHub repository from origin; check the repository remote")
 }
 
 func gh(args ...string) ([]byte, error) {
@@ -96,74 +102,77 @@ func gh(args ...string) ([]byte, error) {
 }
 
 type view struct {
-	State       string `json:"state"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	IsDraft     bool   `json:"isDraft"`
-	Mergeable   string `json:"mergeable"`
-	URL         string `json:"url"`
-	HeadRefOid  string `json:"headRefOid"`
-	BaseRefName string `json:"baseRefName"`
-	MergeCommit *struct {
+	State             string `json:"state"`
+	Title             string `json:"title"`
+	Body              string `json:"body"`
+	IsDraft           bool   `json:"isDraft"`
+	Mergeable         string `json:"mergeable"`
+	URL               string `json:"url"`
+	HeadRefOid        string `json:"headRefOid"`
+	BaseRefName       string `json:"baseRefName"`
+	HeadRefName       string `json:"headRefName"`
+	Number            int    `json:"number"`
+	IsCrossRepository *bool  `json:"isCrossRepository"`
+	MergeCommit       *struct {
 		Oid string `json:"oid"`
 	} `json:"mergeCommit"`
 }
 
 func viewPR(repo, number string) (view, error) {
 	var v view
-	out, err := gh("pr", "view", number, "--repo", repo, "--json", "state,title,body,isDraft,mergeable,url,headRefOid,baseRefName,mergeCommit")
+	out, err := gh("pr", "view", number, "--repo", repo, "--json", "state,title,body,isDraft,mergeable,url,headRefOid,baseRefName,mergeCommit,headRefName,number,isCrossRepository")
 	if err != nil {
 		return v, err
 	}
 	return v, json.Unmarshal(out, &v)
 }
 
+func checkFresh(repo, branch string) error {
+	out, err := gh("pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "1", "--json", "number,url")
+	if err != nil {
+		return err
+	}
+	var history []json.RawMessage
+	if err := json.Unmarshal(out, &history); err != nil || history == nil {
+		return fmt.Errorf("incomplete pull request history for %s; inspect the forge before publication", branch)
+	}
+	if len(history) != 0 {
+		return fmt.Errorf("a pull request already exists or existed for %s; inspect the forge and use task verify for merged work", branch)
+	}
+	return nil
+}
+
+func inspectPR(repo string, req forgeRequest) (view, error) {
+	if !prNumber.MatchString(req.PullRequest) || req.URL == "" {
+		return view{}, fmt.Errorf("missing pull request identity; inspect the forge")
+	}
+	v, err := viewPR(repo, req.PullRequest)
+	if err != nil {
+		return v, err
+	}
+	if fmt.Sprint(v.Number) != req.PullRequest || v.URL != req.URL || v.HeadRefName != req.Branch || v.IsCrossRepository == nil || *v.IsCrossRepository {
+		return v, fmt.Errorf("pull request %s does not match the recorded repository and attempt branch; inspect the forge", req.PullRequest)
+	}
+	return v, nil
+}
+
 func handle(req forgeRequest, method string) (response, error) {
-	repo := repoSlug(req.Repo.Remote)
+	repo, err := repoSlug(req.Repo.Remote)
+	if err != nil {
+		return response{}, err
+	}
 	switch req.Operation {
-	case "publish":
-		var number string
-		if req.PullRequest != "" {
-			number = req.PullRequest
-		} else {
-			out, err := gh("pr", "list", "--repo", repo, "--head", req.Branch, "--state", "open", "--json", "number,url")
-			if err != nil {
-				return response{}, err
-			}
-			var open []struct {
-				Number int    `json:"number"`
-				URL    string `json:"url"`
-			}
-			if err := json.Unmarshal(out, &open); err != nil {
-				return response{}, err
-			}
-			if len(open) > 1 {
-				return response{}, fmt.Errorf("multiple open pull requests for branch %s", req.Branch)
-			}
-			if len(open) == 1 {
-				if req.RequireNew {
-					return response{}, fmt.Errorf("pull request %d has no recorded publication for this task", open[0].Number)
-				}
-				number = fmt.Sprint(open[0].Number)
-			}
+	case "check_fresh":
+		if err := checkFresh(repo, req.Branch); err != nil {
+			return response{}, err
 		}
-		if number != "" {
-			v, err := viewPR(repo, number)
-			if err != nil {
-				return response{}, err
-			}
-			if v.State != "OPEN" {
-				return response{}, fmt.Errorf("pull request %s is %s, not open", number, v.State)
-			}
-			if (req.TitleExplicit && req.Title != v.Title) || (req.BodyExplicit && req.Body != v.Body) || (req.DraftExplicit && req.Draft != v.IsDraft) {
-				return response{}, fmt.Errorf("pull request %s already exists with different publication metadata; edit it on the forge or accept without metadata flags", number)
-			}
-			if v.BaseRefName != req.Target {
-				if _, err := gh("pr", "edit", number, "--repo", repo, "--base", req.Target); err != nil {
-					return response{}, err
-				}
-			}
-			return response{Outcome: "ok", PullRequest: number, URL: v.URL}, nil
+		return response{Outcome: "ok", State: "fresh"}, nil
+	case "create_pr":
+		if req.PullRequest != "" || req.URL != "" {
+			return response{}, fmt.Errorf("cannot create a pull request for an existing record")
+		}
+		if err := checkFresh(repo, req.Branch); err != nil {
+			return response{}, err
 		}
 		args := []string{"pr", "create", "--repo", repo, "--head", req.Branch, "--base", req.Target, "--title", req.Title, "--body", req.Body}
 		if req.Draft {
@@ -174,14 +183,35 @@ func handle(req forgeRequest, method string) (response, error) {
 			return response{}, err
 		}
 		url := strings.TrimSpace(string(out))
-		return response{Outcome: "ok", PullRequest: path.Base(url), URL: url}, nil
-	case "merge":
-		v, err := viewPR(repo, req.PullRequest)
+		ref := path.Base(url)
+		if !prNumber.MatchString(ref) {
+			return response{}, fmt.Errorf("creation did not return a pull request URL; inspect the forge")
+		}
+		req.PullRequest, req.URL = ref, url
+		v, err := inspectPR(repo, req)
 		if err != nil {
 			return response{}, err
 		}
-		if v.State == "MERGED" {
-			return response{Outcome: "ok", State: "merged"}, nil
+		if v.BaseRefName != req.Target || v.HeadRefOid != req.Commit {
+			return response{}, fmt.Errorf("new pull request %s does not match the published head and base; inspect the forge", url)
+		}
+		return response{Outcome: "ok", State: "created", PullRequest: ref, URL: url}, nil
+	case "inspect_pr":
+		v, err := inspectPR(repo, req)
+		if err != nil {
+			return response{}, err
+		}
+		if v.State == "OPEN" && ((req.TitleExplicit && req.Title != v.Title) || (req.BodyExplicit && req.Body != v.Body) || (req.DraftExplicit && req.Draft != v.IsDraft)) {
+			return response{}, fmt.Errorf("pull request %s already exists with different publication metadata; inspect it on the forge", req.PullRequest)
+		}
+		return response{Outcome: "ok", State: strings.ToLower(v.State), PullRequest: req.PullRequest, URL: v.URL, Head: v.HeadRefOid, Target: v.BaseRefName}, nil
+	case "merge_created_pr":
+		v, err := inspectPR(repo, req)
+		if err != nil {
+			return response{}, err
+		}
+		if v.State != "OPEN" || req.Commit == "" || v.HeadRefOid != req.Commit || req.Target == "" || v.BaseRefName != req.Target {
+			return response{}, fmt.Errorf("pull request %s is not open on the authorized head and base; inspect it on the forge", req.PullRequest)
 		}
 		if v.IsDraft {
 			return response{Outcome: "pending", Reason: "the pull request is a draft"}, nil
@@ -189,7 +219,7 @@ func handle(req forgeRequest, method string) (response, error) {
 		if v.Mergeable != "MERGEABLE" {
 			return response{Outcome: "pending", Reason: "the pull request is " + strings.ToLower(v.Mergeable)}, nil
 		}
-		if _, err := gh("pr", "merge", req.PullRequest, "--repo", repo, "--"+method); err != nil {
+		if _, err := gh("pr", "merge", req.PullRequest, "--repo", repo, "--"+method, "--match-head-commit", req.Commit); err != nil {
 			return response{}, err
 		}
 		return response{Outcome: "ok", State: "merged"}, nil

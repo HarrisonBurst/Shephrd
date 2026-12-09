@@ -153,7 +153,7 @@ func TestPublishDefaultsAndDiscoveredPullRequest(t *testing.T) {
 	f.gh(t, "pr", "create", "--repo", f.origin, "--head", "shephrd/t_2/1", "--base", "main", "--title", "External title", "--body", "External body")
 	f.Refused("landing_failed", "task", "accept", "t_2", "--draft")
 	f.Refused("landing_failed", "task", "accept", "t_2", "--title", "Different")
-	f.OK("task", "accept", "t_2", "--title", "External title", "--body", "External body")
+	f.Refused("landing_failed", "task", "accept", "t_2", "--title", "External title", "--body", "External body")
 	if prs := f.pullRequests(t); len(prs) != 2 || prs[1]["title"] != "External title" || prs[1]["body"] != "External body" || prs[1]["isDraft"] != false {
 		t.Fatalf("discovered PR changed or duplicated: %v", prs)
 	}
@@ -249,7 +249,15 @@ func TestStackedLandingAfterDeletedSquashParent(t *testing.T) {
 			if published {
 				f.gh(t, "pr", "edit", "2", "--repo", f.origin, "--base", "main")
 			}
+			writes := f.countWrites(t)
 			out := f.OK("task", "accept", "t_2")
+			wantBase := "main"
+			if published {
+				writes("", "")
+				wantBase = "shephrd/t_1/1"
+			} else {
+				writes("refs/heads/shephrd/t_2/1", "create")
+			}
 			pr := out["pull_request"].(map[string]any)
 			if pr["target"] != "main" || pr["ref"] != "2" {
 				t.Fatalf("wrong target or PR: %v", out)
@@ -262,7 +270,7 @@ func TestStackedLandingAfterDeletedSquashParent(t *testing.T) {
 				t.Fatalf("sealed artifact changed: %v != %v", got, child["commit"])
 			}
 			landings := shown["landings"].([]any)
-			if last := landings[len(landings)-1].(map[string]any); last["effective_base"] != "main" || last["pull_request"] != "2" {
+			if len(landings) != 1 || landings[0].(map[string]any)["effective_base"] != wantBase || landings[0].(map[string]any)["pull_request"] != "2" {
 				t.Fatalf("fallback base or binding not recorded: %v", landings)
 			}
 			if parent := f.Task("t_1"); parent["milestone"] != "published" {
