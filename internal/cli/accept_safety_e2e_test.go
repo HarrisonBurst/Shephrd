@@ -203,6 +203,24 @@ func TestAcceptRequiresFreshBranchAndForgeHistory(t *testing.T) {
 	}
 }
 
+func TestAcceptRefusesSameSHARefRace(t *testing.T) {
+	f := withGitHub(t, "external", "merge")
+	_, sealed := f.startAcceptFixture(t)
+	testkit.Git(t, f.origin, "fetch", "--no-write-fetch-head", f.clone, sealed)
+	receivePack := filepath.Join(f.Home, "race-receive-pack")
+	fixtureFile(t, receivePack, "#!/bin/sh\nset -eu\ngit --git-dir=\"$1\" update-ref '"+attemptRef+"' '"+sealed+"' ''\nexec git-receive-pack \"$@\"\n", 0o700)
+	testkit.Git(t, f.clone, "config", "remote.origin.receivepack", "'"+receivePack+"'")
+	writes := f.countWrites(t)
+	result := f.Run("", "task", "accept", "t_1")
+	writes("", "")
+	if got := testkit.Git(t, f.clone, "ls-remote", "origin", attemptRef); got != sealed+"\t"+attemptRef {
+		t.Fatalf("competing actor did not create the ref at the sealed SHA: %q", got)
+	}
+	if refused := result.Refusal(t, "landing_failed"); !strings.Contains(refused["message"].(string), "push did not create") {
+		t.Fatal(refused)
+	}
+}
+
 func TestAcceptDoesNotRetryInterruptedPublication(t *testing.T) {
 	f := withGitHub(t, "external", "merge")
 	f.startAcceptFixture(t)
