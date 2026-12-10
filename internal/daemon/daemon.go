@@ -181,7 +181,10 @@ func (d *Daemon) observe(ctx context.Context, x *execution.Executor, cfg *config
 		}
 		if observed != "live" {
 			if observed == "exited" {
-				d.releaseClosed(ctx, x, cfg, r.Task)
+				service := artifact.Service{DB: d.db, Cfg: cfg, Host: x.Host}
+				if err := service.RetryReleaseAfterExit(ctx, r.Task, r.Attempt); err != nil {
+					d.logf("release %s: %v", coord.TaskRef(r.Task), err)
+				}
 			}
 			continue
 		}
@@ -247,17 +250,6 @@ func (d *Daemon) nudge(ctx context.Context, x *execution.Executor) error {
 		}
 	}
 	return nil
-}
-
-func (d *Daemon) releaseClosed(ctx context.Context, x *execution.Executor, cfg *config.Config, id int64) {
-	t, err := coord.Load(d.db, id)
-	if err != nil || t.State != "closed" {
-		return
-	}
-	service := artifact.Service{DB: d.db, Cfg: cfg, Host: x.Host}
-	if _, _, err := service.Release(ctx, id); err != nil {
-		d.logf("release %s: %v", t.Ref, err)
-	}
 }
 
 // wake starts a continuation turn for each task with something new, once

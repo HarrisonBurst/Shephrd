@@ -401,7 +401,7 @@ func workspaceCommand(a *app) *cobra.Command {
 			if err != nil {
 				return nil, err
 			}
-			if err := s.RetryReleases(a.ctx); err != nil {
+			if err := s.ReconcileReleases(a.ctx); err != nil {
 				return nil, err
 			}
 			return out, nil

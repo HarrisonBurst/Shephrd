@@ -56,9 +56,11 @@ stateDiagram-v2
     allocating --> unknown: partial or mismatched
     held --> released: exact removal or absence confirmed
     held --> held: release guard cannot prove removal safe
+    held --> releasing: explicit discard of an open task's attempt reserved
+    releasing --> released: exact removal or absence confirmed
 ```
 
-Resume reuses the attempt's held workspace exactly, with no re-fetch, reset or rerun of setup. Retry creates a new attempt and a new workspace from a fresh base, and never copies anything from the old one. Removal happens only when [artifacts and authority](artifacts.md#discard-and-release) authorizes it. The same automatic release guard handles both close and retry. It checks lifecycle state before asking the workspace host to re-verify exact identity, the live HEAD and contents. An unknown workspace is never removed automatically. An interrupted release can be reconciled when both the path and its Git worktree registration are absent. A stale registration, foreign worktree or ambiguous path is retained for inspection, never repaired or pruned as a side effect of release.
+Resume reuses the attempt's held workspace exactly, with no re-fetch, reset or rerun of setup. Retry creates a new attempt and a new workspace from a fresh base, and never copies anything from the old one. Removal happens only when [artifacts and authority](artifacts.md#discard-and-release) authorizes it. The same automatic release guard handles both close and retry. It checks lifecycle state before asking the workspace host to re-verify exact identity, the live HEAD and contents. An unknown workspace is never removed automatically. The host operation runs without a store write transaction. Closed tasks cannot launch new runs; an explicitly discarded attempt on an open task is reserved before contacting the host so that a resume cannot race removal. An unconfirmed discard leaves that attempt unavailable to resume. The owner can retry the authorized discard or use a fresh attempt. An interrupted release can be reconciled when both the path and its Git worktree registration are absent. A stale registration, foreign worktree or ambiguous path is retained for inspection, never repaired or pruned as a side effect of release.
 
 ## Home-host main coordinator
 
