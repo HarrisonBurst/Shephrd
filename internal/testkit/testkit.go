@@ -171,16 +171,25 @@ func (e *Env) StartDaemon() func() {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = daemonStopGrace
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		cancel()
 		log.Close()
 		e.t.Fatal(err)
 	}
+	done := make(chan struct{})
+	var waitErr error
+	var exitedAt time.Time
+	go func() {
+		waitErr = cmd.Wait()
+		exitedAt = time.Now()
+		close(done)
+	}()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
 			cancel()
-			cmd.Wait()
+			<-done
 			log.Close()
 			if status := cmd.ProcessState.Sys().(syscall.WaitStatus); status.Signal() == syscall.SIGKILL {
 				e.t.Errorf("daemon was killed during shutdown (SIGTERM grace %s)\n%s", daemonStopGrace, e.DaemonLog())
@@ -188,12 +197,35 @@ func (e *Env) StartDaemon() func() {
 		})
 	}
 	e.t.Cleanup(stop)
-	e.Eventually("the daemon to hold its lock", func() bool {
-		r := e.Run("", "main", "status")
-		if r.Code != 0 {
-			r = e.Run("", "repo", "list")
+	var ready, usedRepoList bool
+	var mainStatus, repoList Result
+	e.t.Cleanup(func() {
+		if ready {
+			return
 		}
-		return r.Code == 0 && !strings.Contains(r.Stdout, "daemon_not_running")
+		elapsed := time.Since(started).Round(time.Millisecond)
+		select {
+		case <-done:
+			e.t.Logf("daemon pid %d exited after %s: %v (wait error: %v); readiness failed after %s", cmd.Process.Pid, exitedAt.Sub(started).Round(time.Millisecond), cmd.ProcessState, waitErr, elapsed)
+		default:
+			e.t.Logf("daemon pid %d has no observed exit after %s", cmd.Process.Pid, elapsed)
+		}
+		e.t.Logf("daemon log:\n%s", e.DaemonLog())
+		e.t.Logf("last readiness poll main status: exit=%d stdout=%q stderr=%q", mainStatus.Code, mainStatus.Stdout, mainStatus.Stderr)
+		if usedRepoList {
+			e.t.Logf("last readiness poll repo list: exit=%d stdout=%q stderr=%q", repoList.Code, repoList.Stdout, repoList.Stderr)
+		}
+	})
+	e.Eventually("the daemon to hold its lock", func() bool {
+		mainStatus = e.Run("", "main", "status")
+		usedRepoList = mainStatus.Code != 0
+		r := mainStatus
+		if usedRepoList {
+			repoList = e.Run("", "repo", "list")
+			r = repoList
+		}
+		ready = r.Code == 0 && !strings.Contains(r.Stdout, "daemon_not_running")
+		return ready
 	})
 	return stop
 }
