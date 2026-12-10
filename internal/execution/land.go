@@ -45,14 +45,21 @@ type CreateBranchRequest struct {
 	Commit string `json:"commit"`
 }
 
-func checkCreateBranch(req CreateBranchRequest) error {
-	remote, err := gitcmd.Run(req.Repo, "remote", "get-url", "origin")
-	if err != nil || remote == "" || remote != req.Remote {
+func checkPushOrigin(repo, expected string) error {
+	remote, err := gitcmd.Run(repo, "remote", "get-url", "origin")
+	if err != nil || remote == "" || remote != expected {
 		return fault.New("landing_failed", "repository origin changed during publication; inspect the remote before retrying")
 	}
-	pushURL, err := gitcmd.Run(req.Repo, "remote", "get-url", "--push", "--all", "origin")
+	pushURL, err := gitcmd.Run(repo, "remote", "get-url", "--push", "--all", "origin")
 	if err != nil || pushURL != remote {
 		return fault.New("landing_failed", "origin must have a single push destination matching the inspected forge repository")
+	}
+	return nil
+}
+
+func checkCreateBranch(req CreateBranchRequest) error {
+	if err := checkPushOrigin(req.Repo, req.Remote); err != nil {
+		return err
 	}
 	ref := "refs/heads/" + req.Branch
 	found, err := gitcmd.Run(req.Repo, "ls-remote", "--refs", "origin", ref)

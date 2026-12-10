@@ -367,7 +367,7 @@ func (s *Service) existingPullRequest(ctx context.Context, c coord.Caller, t *co
 		return out, nil
 	}
 	var managed bool
-	err = s.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE task = ? AND name = 'task.published'
+	err = s.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE task = ? AND name IN ('task.published', 'pull_request.updated')
 		AND json_extract(data, '$.artifact') = ? AND json_extract(data, '$.pull_request') = ?
 		AND json_extract(data, '$.url') = ? AND json_extract(data, '$.merge_mode') = 'shephrd'
 		AND json_extract(data, '$.forge') = ? AND json_extract(data, '$.remote_fingerprint') = ?)`,
@@ -550,6 +550,18 @@ func Sealed(tx *store.Tx, c coord.Caller, t *coord.Task, a *Artifact) error {
 	if a.Kind != "code" {
 		return nil
 	}
+	if t.Milestone == "published" {
+		var published bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM landings WHERE task = ? AND mode = 'pull_request' AND outcome = 'published')`, t.ID).Scan(&published); err != nil {
+			return err
+		}
+		if published {
+			t.Milestone = ""
+			if err := coord.Touch(tx, t, `milestone = ''`); err != nil {
+				return err
+			}
+		}
+	}
 	return stackedChanged(tx, c, t, "new_commit")
 }
 
@@ -572,6 +584,13 @@ func StackBase(db *store.Store, cfg *config.Config) func(*coord.Task) (string, i
 		art, err := Load(db, deps[0].ArtifactID)
 		if err != nil {
 			return "", 0, err
+		}
+		ref, _, err := pullRequest(db, deps[0].ID, art.ID)
+		if err != nil {
+			return "", 0, err
+		}
+		if ref == "" {
+			return "", 0, fault.New("not_ready", "stacked dependency %s has no publication for its current seal", deps[0].Ref)
 		}
 		return art.Commit, deps[0].ID, nil
 	}

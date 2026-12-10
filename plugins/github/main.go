@@ -206,7 +206,11 @@ func handle(req forgeRequest, method string) (response, error) {
 		if v.State == "OPEN" && ((req.TitleExplicit && req.Title != v.Title) || (req.BodyExplicit && req.Body != v.Body) || (req.DraftExplicit && req.Draft != v.IsDraft)) {
 			return response{}, fmt.Errorf("pull request %s already exists with different publication metadata; inspect it on the forge", req.PullRequest)
 		}
-		return response{Outcome: "ok", State: strings.ToLower(v.State), PullRequest: req.PullRequest, URL: v.URL, Head: v.HeadRefOid, Target: v.BaseRefName}, nil
+		resp := response{Outcome: "ok", State: strings.ToLower(v.State), PullRequest: req.PullRequest, URL: v.URL, Head: v.HeadRefOid, Target: v.BaseRefName}
+		if v.State == "MERGED" && v.MergeCommit != nil {
+			resp.MergeCommit = v.MergeCommit.Oid
+		}
+		return resp, nil
 	case "merge_created_pr":
 		v, err := inspectPR(repo, req)
 		if err != nil {

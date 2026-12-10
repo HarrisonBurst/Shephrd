@@ -102,6 +102,27 @@ func deliveryCommands(a *app) []*cobra.Command {
 			return out, nil
 		})
 	})
+	update := &cobra.Command{Use: "update-pr <task>", Short: "Fast-forward a Shephrd-created review PR to the current code seal", Args: cobra.ExactArgs(1)}
+	update.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
+		caller, db, _, err := a.readTask(args[0])
+		if err != nil {
+			return nil, err
+		}
+		t, err := coord.GetOwned(db, caller, args[0])
+		if err != nil {
+			return nil, err
+		}
+		return a.once(func(caller Caller) (any, error) {
+			if err := a.gate("task.deliver", t.ID, map[string]any{"caller": caller.String(), "task": t.Ref, "deliverable": t.Deliverable, "artifact": t.Artifact, "operation": "update-pr"}); err != nil {
+				return nil, err
+			}
+			s, err := a.artifacts()
+			if err != nil {
+				return nil, err
+			}
+			return s.UpdatePullRequest(a.ctx, caller, t)
+		})
+	})
 	verify := &cobra.Command{Use: "verify <task>", Short: "Re-check landing proof for code merged outside Shephrd", Args: cobra.ExactArgs(1)}
 	verify.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
 		_, _, t, err := a.readTask(args[0])
@@ -138,7 +159,7 @@ func deliveryCommands(a *app) []*cobra.Command {
 			return s.Discard(a.ctx, caller, t, attempt)
 		})
 	})
-	return []*cobra.Command{accept, verify, discard}
+	return []*cobra.Command{accept, update, verify, discard}
 }
 
 func grantCommand(a *app) *cobra.Command {

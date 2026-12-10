@@ -70,7 +70,7 @@ func (f *forgeEnv) simulateOldPublicationHost(t *testing.T) func() {
 	agent := filepath.Join(host.Home, "old-agent")
 	fixtureFile(t, agent, `#!/bin/sh
 case "$SSH_ORIGINAL_COMMAND" in
-  *'"op":"check_create_branch"'*|*'"op":"create_branch"'*)
+  *'"op":"check_create_branch"'*|*'"op":"create_branch"'*|*'"op":"check_update_branch"'*|*'"op":"update_branch"'*)
     printf '%s\n' '{"error":{"kind":"usage","message":"unknown host operation"}}'
     exit 0;;
   *'"op":"push_branch"'*)
