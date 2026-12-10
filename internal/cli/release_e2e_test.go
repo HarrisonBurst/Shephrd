@@ -57,6 +57,75 @@ func TestRecordedSquashWorkspaceRelease(t *testing.T) {
 	}
 }
 
+func TestSlowRemoteWorkspaceReleaseDoesNotBlockWrites(t *testing.T) {
+	for _, operation := range []string{"accept", "discard"} {
+		t.Run(operation, func(t *testing.T) {
+			m := threeMachines(t)
+			repo := testkit.GitRepo(t, "api")
+			m.home.AppendConfig("[repos.api.landing]\nmode = \"direct\"")
+			m.home.OK("repo", "add", repo, "--host", "laptop")
+			state, op := "done", "release_workspace"
+			args := []string{"task", operation, "t_1"}
+			if operation == "discard" {
+				state, op = "held", "remove_workspace"
+				args = append(args, "--attempt", "1")
+				m.laptop.Script(map[string][][]action{"t_1": {{{"report": []string{"blocker", "Stuck"}}}}})
+			}
+			m.home.OK("task", "create", "--repo", "api", "--objective", "Work")
+			workspace := m.home.OK("task", "start", "t_1")["attempt"].(map[string]any)["workspace"].(string)
+			m.home.WaitState("t_1", state)
+			gate := t.TempDir()
+			agent := filepath.Join(gate, "slow-agent")
+			fixtureFile(t, agent, `#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in
+  *'"op":"`+op+`"'*)
+    touch '`+gate+`/entered'
+    i=0
+    while [ ! -e '`+gate+`/proceed' ] && [ "$i" -lt 10 ]; do
+      sleep 1
+      i=$((i + 1))
+    done;;
+esac
+exec '`+m.laptop.Bin+`' agent
+`, 0o700)
+			m.home.InstallSSH(map[string]testkit.SSHTarget{"me@laptop": {Command: []string{agent}, Home: m.laptop.Home}})
+			if operation == "discard" {
+				m.home.SSHDropOperation("me@laptop", op)
+			}
+			released := make(chan testkit.Result, 1)
+			go func() { released <- m.home.Run("", args...) }()
+			m.home.Eventually("the host's removal operation to block", func() bool {
+				_, err := os.Stat(filepath.Join(gate, "entered"))
+				return err == nil
+			})
+			created := m.home.Run("", "task", "create", "--repo", "api", "--objective", "Unrelated write")
+			var resumed testkit.Result
+			if operation == "discard" && created.Code == 0 {
+				resumed = m.home.Run("", "task", "resume", "t_1")
+			}
+			fixtureFile(t, filepath.Join(gate, "proceed"), "", 0o600)
+			out := <-released
+			if created.Code != 0 {
+				t.Fatalf("slow removal blocked an unrelated write: %+v", created)
+			}
+			if operation == "discard" {
+				resumed.Refusal(t, "workspace_unavailable")
+				if out.Code != 0 || !slices.Equal(toStrings(out.JSON(t)["retained"]), []string{workspace}) {
+					t.Fatalf("discard without a reply was not retained: %+v", out)
+				}
+				if _, err := os.Lstat(workspace); !os.IsNotExist(err) {
+					t.Fatalf("fixture did not perform the authorized discard: %v", err)
+				}
+				m.home.Refused("workspace_unavailable", "task", "resume", "t_1")
+				out = m.home.Run("", args...)
+			}
+			if out.Code != 0 || !slices.Equal(toStrings(out.JSON(t)["released"]), []string{workspace}) {
+				t.Fatalf("removal did not finish: %+v", out)
+			}
+		})
+	}
+}
+
 func TestReleaseRetainsUncertainLifecycleAndForeignWorktree(t *testing.T) {
 	for _, change := range []string{"live", "unknown", "unknown workspace", "foreign worktree", "stale registration"} {
 		t.Run(change, func(t *testing.T) {
@@ -125,8 +194,29 @@ func TestReleaseRetriesAfterCloseAndRemediation(t *testing.T) {
 	if got := releaseReasons(f.Env); !slices.Equal(got, []string{"run_live", "workspace_dirty"}) {
 		t.Fatalf("retry duplicated notification: %v", got)
 	}
+	f.OK("task", "create", "--repo", "api", "--objective", "Second task with pending release")
+	second := f.OK("task", "start", "t_2")["attempt"].(map[string]any)["workspace"].(string)
+	f.WaitState("t_2", "done")
+	f.OK("task", "accept", "t_2")
+	f.gh(t, "pr", "merge", "2", "--repo", f.origin, "--squash")
+	if _, err := db.Exec(`UPDATE runs SET liveness = 'unknown' WHERE task = 2`); err != nil {
+		t.Fatal(err)
+	}
+	f.OK("task", "verify", "t_2")
+	if _, err := db.Exec(`UPDATE runs SET liveness = 'exited' WHERE task = 2`); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(filepath.Join(workspace, "private"), filepath.Join(f.Home, "saved")); err != nil {
 		t.Fatal(err)
+	}
+	stop = f.StartDaemon()
+	f.Eventually("the daemon to release the second attempt after run exit", func() bool {
+		_, err := os.Lstat(second)
+		return os.IsNotExist(err)
+	})
+	stop()
+	if _, err := os.Lstat(workspace); err != nil {
+		t.Fatalf("daemon retried already-known dirt: %v", err)
 	}
 	f.OK("workspace", "reconcile")
 	f.OK("workspace", "reconcile")
@@ -149,14 +239,15 @@ func TestReleaseReconcilesInterruptedRemoval(t *testing.T) {
 	fixtureFile(t, filepath.Join(bin, "git"), `#!/bin/sh
 if [ "$3" = worktree ] && [ "$4" = remove ]; then
   '`+git+`' "$@" || exit $?
+  kill -KILL "$PPID"
   exit 1
 fi
 exec '`+git+`' "$@"
 `, 0o700)
 	f.Path = append([]string{bin}, f.Path...)
-	out := f.OK("task", "verify", "t_1")
-	if got := toStrings(out["retained"]); !slices.Equal(got, []string{workspace}) {
-		t.Fatalf("ambiguous removal not held: %v", out)
+	out := f.Run("", "task", "verify", "t_1")
+	if out.Code == 0 || f.Task("t_1")["state"] != "closed" {
+		t.Fatalf("fixture did not interrupt removal bookkeeping after close: %+v", out)
 	}
 	if _, err := os.Lstat(workspace); !os.IsNotExist(err) {
 		t.Fatalf("fixture did not remove the worktree: %v", err)

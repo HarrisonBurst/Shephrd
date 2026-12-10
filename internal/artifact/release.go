@@ -20,13 +20,47 @@ func (s *Service) Release(ctx context.Context, id int64) (released, retained []s
 }
 
 func (s *Service) RetryReleases(ctx context.Context) error {
-	tasks, err := coord.Query(s.DB, `t.state = 'closed' AND EXISTS (
-		SELECT 1 FROM attempts a WHERE a.task = t.id AND a.workspace_state NOT IN ('none', 'released'))`)
+	return s.reconcileReleases(ctx, true, 0, 0)
+}
+
+func (s *Service) RetryReleaseAfterExit(ctx context.Context, task, attempt int64) error {
+	return s.reconcileReleases(ctx, true, task, attempt)
+}
+
+func (s *Service) ReconcileReleases(ctx context.Context) error {
+	return s.reconcileReleases(ctx, false, 0, 0)
+}
+
+func (s *Service) reconcileReleases(ctx context.Context, background bool, task, attempt int64) error {
+	rows, err := s.DB.QueryContext(ctx, `WITH last_retention AS (
+		SELECT task, attempt, MAX(seq) AS seq FROM events WHERE ? AND name = 'workspace.retained'
+		AND (? = 0 OR (task = ? AND attempt = ?)) GROUP BY task, attempt
+	)
+	SELECT a.task, a.n FROM attempts a JOIN tasks t ON t.id = a.task
+	LEFT JOIN last_retention r ON r.task = a.task AND r.attempt = a.n
+	LEFT JOIN events e ON e.seq = r.seq
+	WHERE t.state = 'closed' AND a.workspace_state NOT IN ('none', 'released')
+	AND (? = 0 OR (a.task = ? AND a.n = ?))
+	AND (e.seq IS NULL OR (json_extract(e.data, '$.kind') = 'run_live'
+		AND NOT EXISTS (SELECT 1 FROM runs WHERE task = a.task AND attempt = a.n AND liveness != 'exited')))
+	ORDER BY a.task, a.n LIMIT CASE WHEN ? THEN 2 ELSE -1 END`, background, task, task, attempt, task, task, attempt, background)
 	if err != nil {
 		return err
 	}
-	for _, t := range tasks {
-		if _, _, err := s.Release(ctx, t.ID); err != nil {
+	defer rows.Close()
+	var candidates [][2]int64
+	for rows.Next() {
+		var key [2]int64
+		if err := rows.Scan(&key[0], &key[1]); err != nil {
+			return err
+		}
+		candidates = append(candidates, key)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, key := range candidates {
+		if _, _, err := s.releaseOne(ctx, key[0], key[1], false, false); err != nil {
 			return err
 		}
 	}
@@ -39,39 +73,75 @@ func (s *Service) release(ctx context.Context, id, onlyAttempt int64, discard bo
 		return nil, nil, err
 	}
 	released, retained = []string{}, []string{}
-	for _, attempt := range attempts {
-		var result string
-		var removed bool
-		err := s.DB.Write(ctx, func(tx *store.Tx) error {
-			t, err := coord.Load(tx, id)
-			if err != nil {
-				return err
-			}
-			if (!discard || onlyAttempt == 0) && t.State != "closed" {
-				return nil
-			}
-			a, err := coord.LoadAttempt(tx, id, attempt.N)
-			if err != nil || a.WorkspaceState == "released" || a.WorkspaceState == "none" {
-				return err
-			}
-			result = a.Workspace
-			refusal := s.releaseAttempt(ctx, tx, t, a, discard)
-			if refusal != nil {
-				return recordRetention(tx, t, a, fault.As(refusal))
-			}
-			removed = true
-			return coord.SetWorkspaceState(tx, "system", a, "released", "")
-		})
+	for _, a := range attempts {
+		path, removed, err := s.releaseOne(ctx, id, a.N, discard, discard && onlyAttempt != 0)
 		if err != nil {
 			return nil, nil, err
 		}
 		if removed {
-			released = append(released, result)
-		} else if result != "" {
-			retained = append(retained, result)
+			released = append(released, path)
+		} else if path != "" {
+			retained = append(retained, path)
 		}
 	}
 	return released, retained, nil
+}
+
+func (s *Service) releaseOne(ctx context.Context, id, attempt int64, discard, discardOpen bool) (string, bool, error) {
+	t, err := coord.Load(s.DB, id)
+	if err != nil || t.State != "closed" && !discardOpen {
+		return "", false, err
+	}
+	a, err := coord.LoadAttempt(s.DB, id, attempt)
+	if err != nil || a.WorkspaceState == "released" || a.WorkspaceState == "none" {
+		return "", false, err
+	}
+	if t.State != "closed" {
+		a, err = s.reserveOpenDiscard(ctx, a)
+		if err != nil {
+			return "", false, err
+		}
+	}
+
+	refusal := s.releaseAttempt(ctx, s.DB, t, a, discard, discardOpen)
+	removed := false
+	err = s.DB.Write(ctx, func(tx *store.Tx) error {
+		current, err := coord.LoadAttempt(tx, id, attempt)
+		if err != nil {
+			return err
+		}
+		removed = current.WorkspaceState == "released"
+		if removed || current.WorkspaceState != a.WorkspaceState || current.Workspace != a.Workspace {
+			return nil
+		}
+		if refusal != nil {
+			t, err := coord.Load(tx, id)
+			if err != nil {
+				return err
+			}
+			return recordRetention(tx, t, current, fault.As(refusal))
+		}
+		removed = true
+		return coord.SetWorkspaceState(tx, "system", current, "released", "")
+	})
+	return a.Workspace, removed, err
+}
+
+func (s *Service) reserveOpenDiscard(ctx context.Context, a *coord.Attempt) (current *coord.Attempt, err error) {
+	err = s.DB.Write(ctx, func(tx *store.Tx) error {
+		var err error
+		current, err = coord.LoadAttempt(tx, a.Task, a.N)
+		if err != nil || current.WorkspaceState != "held" {
+			return err
+		}
+		if ok, err := removable(tx, current); err != nil {
+			return err
+		} else if !ok {
+			return fault.New("run_live", "attempt %d may still have a live run; confirm its exit before discarding", a.N)
+		}
+		return coord.SetWorkspaceState(tx, "system", current, "releasing", "")
+	})
+	return current, err
 }
 
 func removable(q coord.Querier, a *coord.Attempt) (bool, error) {
@@ -80,9 +150,12 @@ func removable(q coord.Querier, a *coord.Attempt) (bool, error) {
 	return alive == 0, err
 }
 
-func (s *Service) releaseAttempt(ctx context.Context, q coord.Querier, t *coord.Task, a *coord.Attempt, discard bool) error {
-	if a.WorkspaceState != "held" {
+func (s *Service) releaseAttempt(ctx context.Context, q coord.Querier, t *coord.Task, a *coord.Attempt, discard, discardOpen bool) error {
+	if a.WorkspaceState != "held" && !(discard && a.WorkspaceState == "releasing") {
 		return fault.New("workspace_uncertain", "workspace state is %s; resolve its identity before removal", a.WorkspaceState)
+	}
+	if t.State != "closed" && (!discardOpen || !discard || a.WorkspaceState != "releasing") {
+		return fault.New("workspace_uncertain", "open task attempt is not reserved for explicit discard")
 	}
 	if ok, err := removable(q, a); err != nil {
 		return err
