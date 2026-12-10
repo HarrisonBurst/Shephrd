@@ -15,6 +15,14 @@ import (
 var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func ProveDelta(req DeltaRequest) (*DeltaProof, error) {
+	proof, err := compareDelta(req)
+	if err == nil && proof.ExpectedTree != proof.CarrierTree {
+		return nil, fault.New("not_proven", "the sealed delta is not the recorded merge carrier")
+	}
+	return proof, err
+}
+
+func compareDelta(req DeltaRequest) (*DeltaProof, error) {
 	unproven := func() error { return fault.New("not_proven", "the sealed delta is not the recorded merge carrier") }
 	for _, id := range []string{req.Base, req.Commit, req.Carrier} {
 		if !objectID.MatchString(id) {
@@ -71,9 +79,5 @@ func ProveDelta(req DeltaRequest) (*DeltaProof, error) {
 	if err != nil {
 		return nil, unproven()
 	}
-	proof := &DeltaProof{Premerge: premerge, ExpectedTree: strings.TrimSpace(string(result)), CarrierTree: carrierTree}
-	if proof.ExpectedTree != proof.CarrierTree {
-		return nil, unproven()
-	}
-	return proof, nil
+	return &DeltaProof{Premerge: premerge, ExpectedTree: strings.TrimSpace(string(result)), CarrierTree: carrierTree}, nil
 }

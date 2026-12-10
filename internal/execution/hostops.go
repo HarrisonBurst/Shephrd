@@ -334,6 +334,25 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 			return StateResponse{State: "fresh"}, checkCreateBranch(req)
 		}
 		return struct{}{}, createBranch(req)
+	case "check_update_branch", "update_branch", "confirm_updated_branch":
+		req, err := decode[UpdateBranchRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		switch op {
+		case "check_update_branch":
+			return StateResponse{State: "ready"}, checkUpdateBranch(req)
+		case "confirm_updated_branch":
+			return StateResponse{State: "confirmed"}, checkReviewRefs(req, req.Commit)
+		default:
+			return StateResponse{State: "advanced"}, updateBranch(req)
+		}
+	case "check_old_review_merge":
+		req, err := decode[ReviewMergeRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return StateResponse{State: "old_head_only"}, checkOldReviewMerge(req)
 	case "branch_tip":
 		req, err := decode[TipRequest](body)
 		if err != nil {
