@@ -63,12 +63,18 @@ type (
 		Start string `json:"start"`
 	}
 	RemoveRequest struct {
-		Repo   string   `json:"repo"`
-		Path   string   `json:"path"`
-		Branch string   `json:"branch"`
-		Base   string   `json:"base"`
-		Force  bool     `json:"force"`
-		Sealed []string `json:"sealed"`
+		Repo           string           `json:"repo"`
+		Path           string           `json:"path"`
+		Branch         string           `json:"branch"`
+		Base           string           `json:"base"`
+		Force          bool             `json:"force,omitempty"`
+		AcceptedCommit string           `json:"accepted_commit,omitempty"`
+		Reports        []ReportSnapshot `json:"reports,omitempty"`
+	}
+	ReportSnapshot struct {
+		Path   string `json:"path"`
+		Digest string `json:"digest"`
+		Size   int64  `json:"size"`
 	}
 	PinRequest struct {
 		Dir   string            `json:"dir"`
@@ -262,12 +268,16 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 		}
 		text, truncated, err := ReadLog(req.RunDir, req.Limit)
 		return LogResponse{Text: text, Truncated: truncated}, err
-	case "remove_workspace":
+	case "remove_workspace", "release_workspace":
 		req, err := decode[RemoveRequest](body)
 		if err != nil {
 			return nil, err
 		}
-		return struct{}{}, RemoveWorkspace(req.Repo, req.Path, req.Branch, req.Base, req.Force, req.Sealed)
+		if op == "remove_workspace" {
+			return struct{}{}, RemoveWorkspace(req)
+		}
+		req.Force = false
+		return struct{}{}, ReleaseWorkspace(req)
 	case "classify":
 		req, err := decode[VerifyRequest](body)
 		if err != nil {

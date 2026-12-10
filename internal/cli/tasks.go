@@ -296,7 +296,7 @@ func taskCancel(a *app) *cobra.Command {
 		})
 		if err == nil {
 			if s, err := a.artifacts(); err == nil {
-				s.Release(a.ctx, t.ID, false)
+				s.Release(a.ctx, t.ID)
 			}
 		}
 		return out, err
