@@ -50,6 +50,17 @@ func main() {
 		positional = append(positional, args[i])
 	}
 	prs := load()
+	if args[1] == "create" || args[1] == "edit" || args[1] == "merge" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			fail(err.Error())
+		}
+		log, err := os.OpenFile(filepath.Join(dir, "mutations"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fail(err.Error())
+		}
+		fmt.Fprintln(log, args[1])
+		log.Close()
+	}
 	find := func() *pr {
 		n, _ := strconv.Atoi(positional[0])
 		for i := range prs {
@@ -62,20 +73,42 @@ func main() {
 	}
 	switch args[1] {
 	case "list":
+		if _, err := os.Stat(filepath.Join(dir, "list-unavailable")); err == nil {
+			fail("pull request history unavailable")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "list-incomplete")); err == nil {
+			fmt.Println("null")
+			return
+		}
 		out := []map[string]any{}
-		for _, p := range prs {
-			if p.Repo == flags["repo"] && p.Head == flags["head"] && p.State == "OPEN" {
+		for i, p := range prs {
+			if p.Repo == flags["repo"] && p.Head == flags["head"] && (flags["state"] == "all" || p.State == "OPEN") && (flags["base"] == "" || p.Base == flags["base"]) {
 				out = append(out, map[string]any{"number": p.Number, "url": url(p)})
+				if _, err := os.Stat(filepath.Join(dir, "list-race-merge")); err == nil && p.State == "OPEN" {
+					prs[i].MergedHead = git(p.Repo, "rev-parse", "refs/heads/"+p.Head)
+					prs[i].MergeCommit = merge(p, map[string]string{"squash": "true"})
+					prs[i].State = "MERGED"
+					save(prs)
+				}
 			}
 		}
 		json.NewEncoder(os.Stdout).Encode(out)
 	case "create":
+		if _, err := os.Stat(filepath.Join(dir, "create-unavailable")); err == nil {
+			fail("pull request creation unavailable")
+		}
 		checkBase(flags["repo"], flags["base"])
 		p := pr{Number: len(prs) + 1, Repo: flags["repo"], Head: flags["head"], Base: flags["base"], Title: flags["title"], Body: flags["body"], IsDraft: flags["draft"] == "true", State: "OPEN"}
+		if _, err := os.Stat(filepath.Join(dir, "create-closed")); err == nil {
+			p.State = "CLOSED"
+		}
 		prs = append(prs, p)
 		save(prs)
 		fmt.Println(url(p))
 	case "view":
+		if _, err := os.Stat(filepath.Join(dir, "view-unavailable")); err == nil {
+			fail("pull request inspection unavailable")
+		}
 		p := find()
 		mergeable := "MERGEABLE"
 		if _, err := os.Stat(filepath.Join(dir, "blocked")); err == nil {
@@ -86,7 +119,7 @@ func main() {
 			head = git(p.Repo, "rev-parse", "refs/heads/"+p.Head)
 		}
 		out := map[string]any{"state": p.State, "title": p.Title, "body": p.Body, "isDraft": p.IsDraft, "mergeable": mergeable, "url": url(*p), "baseRefName": p.Base,
-			"headRefOid": head}
+			"headRefOid": head, "headRefName": p.Head, "number": p.Number, "isCrossRepository": false}
 		if p.MergeCommit != "" {
 			out["mergeCommit"] = map[string]string{"oid": p.MergeCommit}
 		}
@@ -102,6 +135,9 @@ func main() {
 			fail("draft pull request cannot merge")
 		}
 		p.MergedHead = git(p.Repo, "rev-parse", "refs/heads/"+p.Head)
+		if expected := flags["match-head-commit"]; expected != "" && expected != p.MergedHead {
+			fail("pull request head changed")
+		}
 		p.MergeCommit = merge(*p, flags)
 		p.State = "MERGED"
 		save(prs)

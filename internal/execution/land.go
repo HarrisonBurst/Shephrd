@@ -3,6 +3,7 @@ package execution
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"shephrd/internal/fault"
 	"shephrd/internal/gitcmd"
@@ -35,6 +36,50 @@ func branchTip(repo, branch string) (string, error) {
 func isAncestor(repo, ancestor, descendant string) bool {
 	_, err := gitcmd.Run(repo, "merge-base", "--is-ancestor", ancestor, descendant)
 	return err == nil
+}
+
+type CreateBranchRequest struct {
+	Repo   string `json:"repo"`
+	Remote string `json:"remote"`
+	Branch string `json:"branch"`
+	Commit string `json:"commit"`
+}
+
+func checkCreateBranch(req CreateBranchRequest) error {
+	remote, err := gitcmd.Run(req.Repo, "remote", "get-url", "origin")
+	if err != nil || remote == "" || remote != req.Remote {
+		return fault.New("landing_failed", "repository origin changed during publication; inspect the remote before retrying")
+	}
+	pushURL, err := gitcmd.Run(req.Repo, "remote", "get-url", "--push", "--all", "origin")
+	if err != nil || pushURL != remote {
+		return fault.New("landing_failed", "origin must have a single push destination matching the inspected forge repository")
+	}
+	ref := "refs/heads/" + req.Branch
+	found, err := gitcmd.Run(req.Repo, "ls-remote", "--refs", "origin", ref)
+	if err != nil {
+		return fault.New("landing_failed", "cannot confirm that %s is absent on origin: %v", ref, err)
+	}
+	if found != "" {
+		return fault.New("landing_failed", "%s already exists on origin; inspect the branch and any associated pull request", ref)
+	}
+	return nil
+}
+
+func createBranch(req CreateBranchRequest) error {
+	if err := checkCreateBranch(req); err != nil {
+		return err
+	}
+	ref := "refs/heads/" + req.Branch
+	out, err := gitcmd.Run(req.Repo, "-c", "remote.origin.mirror=false", "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":", "origin", req.Commit+":"+ref)
+	if err != nil {
+		return fault.New("landing_failed", "create %s: %v; inspect the remote before proceeding", ref, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "*\t") {
+			return nil
+		}
+	}
+	return fault.New("landing_failed", "push did not create %s; inspect the competing remote branch", ref)
 }
 
 type TipRequest struct {

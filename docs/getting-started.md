@@ -49,6 +49,10 @@ merge = "external"         # someone merges on GitHub; shephrd task verify prove
 
 `pull_request` mode needs the GitHub plugin; see [plugins](#plugins).
 
+Use `task accept` with a `land` grant to publish a new PR before pushing or opening one yourself on the reserved attempt branch. If the branch or a PR already exists, accept will not update or adopt it. Use the forge to inspect it and `task verify` after merge; an unrecorded squash merge may still be unprovable. Push review fixes and retarget existing PRs only through a separately authorized workflow. If a read-only preflight fails, fix the cause before retrying accept. An interruption after publication starts may need manual recovery instead. Inspect the branch and forge before taking further action. If Shephrd reports an unverified PR number and URL, use them to find the PR, not as proof that publication succeeded. Retrying does not recreate a PR or branch after publication has started.
+
+When upgrading a running install, update the CLI, forge plugin and Shephrd binary on the repository host before publishing. Do not use an older CLI for accept; it lacks these checks. Old publication records still support status and verification, but cannot establish that Shephrd owns the merge. For a pending PR published before the upgrade, merge on the forge only with separate authorization, then run `task verify`.
+
 ### Run the daemon
 
 ```sh

@@ -325,19 +325,15 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 			return nil, fault.New("landing_failed", "repository %s has no origin", req.Repo)
 		}
 		return PushResponse{Remote: remote}, nil
-	case "push_branch":
-		req, err := decode[PushRequest](body)
+	case "check_create_branch", "create_branch":
+		req, err := decode[CreateBranchRequest](body)
 		if err != nil {
 			return nil, err
 		}
-		remote, err := gitcmd.Run(req.Repo, "remote", "get-url", "origin")
-		if err != nil {
-			return nil, fault.New("landing_failed", "repository %s has no origin to push to", req.Repo)
+		if op == "check_create_branch" {
+			return StateResponse{State: "fresh"}, checkCreateBranch(req)
 		}
-		if _, err := gitcmd.Run(req.Repo, "push", "--quiet", "--force", "origin", req.Commit+":refs/heads/"+req.Branch); err != nil {
-			return nil, fault.New("landing_failed", "push %s: %v", req.Branch, err)
-		}
-		return PushResponse{Remote: remote}, nil
+		return struct{}{}, createBranch(req)
 	case "branch_tip":
 		req, err := decode[TipRequest](body)
 		if err != nil {
