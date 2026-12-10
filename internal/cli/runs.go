@@ -351,25 +351,12 @@ func workspaceCommand(a *app) *cobra.Command {
 			if err != nil {
 				return nil, err
 			}
-			for _, run := range out.Runs {
-				if run["liveness"] != "exited" {
-					continue
-				}
-				id, err := coord.ParseTaskRef(run["task"])
-				if err != nil {
-					return nil, err
-				}
-				t, err := coord.Load(x.DB, id)
-				if err != nil || t.State != "closed" {
-					continue
-				}
-				s, err := a.artifacts()
-				if err != nil {
-					return nil, err
-				}
-				if _, _, err := s.Release(a.ctx, id, false); err != nil {
-					return nil, err
-				}
+			s, err := a.artifacts()
+			if err != nil {
+				return nil, err
+			}
+			if err := s.RetryReleases(a.ctx); err != nil {
+				return nil, err
 			}
 			return out, nil
 		}),

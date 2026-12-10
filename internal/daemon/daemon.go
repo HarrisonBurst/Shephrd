@@ -132,16 +132,12 @@ func (d *Daemon) pass(ctx context.Context) {
 	}
 	if time.Since(d.lastReconcile) >= reconcileEach {
 		d.lastReconcile = time.Now()
-		if out, err := x.Reconcile(ctx); err != nil {
+		if _, err := x.Reconcile(ctx); err != nil {
 			d.logf("reconcile: %v", err)
-		} else {
-			for _, run := range out.Runs {
-				if run["liveness"] == "exited" {
-					if id, err := coord.ParseTaskRef(run["task"]); err == nil {
-						d.releaseClosed(ctx, x, &cfg, id)
-					}
-				}
-			}
+		}
+		service := artifact.Service{DB: d.db, Cfg: &cfg, Host: x.Host}
+		if err := service.RetryReleases(ctx); err != nil {
+			d.logf("retry workspace release: %v", err)
 		}
 	}
 	for _, step := range []struct {
@@ -257,7 +253,7 @@ func (d *Daemon) releaseClosed(ctx context.Context, x *execution.Executor, cfg *
 		return
 	}
 	service := artifact.Service{DB: d.db, Cfg: cfg, Host: x.Host}
-	if _, _, err := service.Release(ctx, id, false); err != nil {
+	if _, _, err := service.Release(ctx, id); err != nil {
 		d.logf("release %s: %v", t.Ref, err)
 	}
 }
