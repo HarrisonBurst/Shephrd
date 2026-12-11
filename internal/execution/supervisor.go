@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"shephrd/internal/proc"
 )
 
@@ -97,6 +99,9 @@ func Supervise(runDir string) int {
 		return failSupervise(runDir, "decode run.json: "+err.Error())
 	}
 	syscall.Setpgid(0, 0)
+	if spec.Interactive {
+		foreground()
+	}
 	token := os.Getenv("SHEPHRD_RUN_TOKEN")
 	if token == "" {
 		if token, err = readToken(runDir); err != nil {
@@ -171,6 +176,15 @@ func Supervise(runDir string) int {
 		waitForInputOrSignal()
 	}
 	return 0
+}
+
+// foreground makes the supervisor's process group the terminal's
+// foreground group. A terminal that starts its shell under login leaves a
+// new group in the background, where the harness stops on its first read.
+func foreground() {
+	signal.Ignore(syscall.SIGTTOU)
+	unix.IoctlSetPointerInt(syscall.Stdin, unix.TIOCSPGRP, syscall.Getpgrp())
+	signal.Reset(syscall.SIGTTOU)
 }
 
 // shephrd runs one of the supervisor's own commands, keeping its output
