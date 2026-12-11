@@ -123,6 +123,28 @@ func deliveryCommands(a *app) []*cobra.Command {
 			return s.UpdatePullRequest(a.ctx, caller, t)
 		})
 	})
+	register := &cobra.Command{Use: "register-pr [task] <pr>", Short: "Record an external pull request and its validated checkpoint without publishing", Args: cobra.RangeArgs(1, 2)}
+	register.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
+		return a.once(func(caller Caller) (any, error) {
+			self := len(args) == 1
+			ref := args[0]
+			if self {
+				if caller.Kind != "run" {
+					return nil, fault.New("usage", "name a task you own when registering outside a worker run")
+				}
+				ref = coord.TaskRef(caller.Task)
+			}
+			_, _, t, err := a.readTask(ref)
+			if err != nil {
+				return nil, err
+			}
+			s, err := a.artifacts()
+			if err != nil {
+				return nil, err
+			}
+			return s.RegisterPR(a.ctx, caller, t, args[len(args)-1], self)
+		})
+	})
 	verify := &cobra.Command{Use: "verify <task>", Short: "Re-check landing proof for code merged outside Shephrd", Args: cobra.ExactArgs(1)}
 	verify.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
 		_, _, t, err := a.readTask(args[0])
@@ -159,7 +181,7 @@ func deliveryCommands(a *app) []*cobra.Command {
 			return s.Discard(a.ctx, caller, t, attempt)
 		})
 	})
-	return []*cobra.Command{accept, update, verify, discard}
+	return []*cobra.Command{accept, update, register, verify, discard}
 }
 
 func grantCommand(a *app) *cobra.Command {

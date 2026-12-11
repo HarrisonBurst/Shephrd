@@ -368,7 +368,7 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 		if err != nil {
 			return nil, err
 		}
-		tip, err := branchTip(req.Repo, req.Branch)
+		tip, err := proofTip(req.Repo, req.Branch)
 		return map[string]string{"tip": tip}, err
 	case "prove_ancestry":
 		req, err := decode[AncestryRequest](body)
@@ -377,6 +377,18 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 		}
 		proven, err := ProveAncestry(req.Repo, req.Branch, req.Commit)
 		return map[string]bool{"proven": proven}, err
+	case "check_pr_checkpoint":
+		req, err := decode[CheckpointRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, checkCheckpoint(req)
+	case "prove_registered_pr":
+		req, err := decode[RegisteredProofRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return proveRegistered(req)
 	case "prove_delta":
 		req, err := decode[DeltaRequest](body)
 		if err != nil {
