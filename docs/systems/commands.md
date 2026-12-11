@@ -16,6 +16,8 @@ Parity holds by construction: there is one binary and one command tree, and a fo
 
 Put the home host where sessions run most and keep it always on. Sessions report constantly and the daemon wakes sub-drivers constantly, so that traffic stays local. If the home host sleeps, delegation pauses with it.
 
+The daemon logs its PID to stderr after it holds the exclusive home-host lock and opens its store. This startup diagnostic does not mean the first reconciliation pass has completed.
+
 ```mermaid
 flowchart LR
     MD[Main driver on laptop] --> CL1[shephrd client]

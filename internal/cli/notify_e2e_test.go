@@ -71,6 +71,35 @@ func TestDaemonNotRunningIsWarned(t *testing.T) {
 	env.Refused("daemon_running", "daemon")
 }
 
+func TestDaemonFixtureWaitsForItsChildWithoutStatusProbes(t *testing.T) {
+	t.Parallel()
+	env := initialized(t)
+	cli := env.Bin
+	launches := filepath.Join(env.Home, "daemon-launches")
+	probes := filepath.Join(env.Home, "daemon-probes")
+	env.Bin = filepath.Join(env.Home, "daemon-only")
+	fixtureFile(t, env.Bin, "#!/bin/sh\n"+
+		"if [ \"$1\" != daemon ]; then\n"+
+		"  printf '%s\\n' \"$*\" >> '"+probes+"'\n"+
+		"  exit 1\nfi\n"+
+		"printf '%s\\n' \"$$\" >> '"+launches+"'\n"+
+		"exec '"+cli+"' \"$@\"\n", 0o700)
+
+	stop := env.StartDaemon()
+	stop()
+	env.StartDaemon()
+	pids := strings.Fields(mustRead(t, launches))
+	if len(pids) != 2 || pids[0] == pids[1] || mustReadIfExists(probes) != "" {
+		t.Fatalf("expected two distinct launches with no readiness commands: pids=%v probes=%q", pids, mustReadIfExists(probes))
+	}
+	log := env.DaemonLog()
+	if !strings.Contains(log, " daemon ready pid="+pids[0]+"\n") || !strings.Contains(log, " daemon ready pid="+pids[1]+"\n") {
+		t.Fatalf("missing child-specific startup diagnostics: %s", log)
+	}
+	env.Bin = cli
+	env.Refused("daemon_running", "daemon")
+}
+
 // The first full loop: a sub-driver plans two workers, is woken once when
 // both report, reports its request's result, and the main driver receives
 // it by push and acknowledges it.
