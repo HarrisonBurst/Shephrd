@@ -2,6 +2,7 @@ package testkit
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io/fs"
@@ -16,6 +17,12 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+)
+
+const (
+	cliCommandTimeout = 60 * time.Second
+	cliPipeGrace      = 5 * time.Second
+	daemonStopGrace   = 15 * time.Second
 )
 
 var (
@@ -154,22 +161,30 @@ func (e *Env) killRuns() {
 // StartDaemon runs shephrd daemon until the returned stop or the test ends.
 func (e *Env) StartDaemon() func() {
 	e.t.Helper()
-	cmd := exec.Command(e.Bin, "daemon")
-	cmd.Env = e.environ()
 	log, err := os.OpenFile(filepath.Join(e.Home, "daemon.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, e.Bin, "daemon")
+	cmd.Env = e.environ()
 	cmd.Stdout, cmd.Stderr = log, log
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = daemonStopGrace
 	if err := cmd.Start(); err != nil {
+		cancel()
+		log.Close()
 		e.t.Fatal(err)
 	}
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			cmd.Process.Signal(syscall.SIGTERM)
+			cancel()
 			cmd.Wait()
 			log.Close()
+			if status := cmd.ProcessState.Sys().(syscall.WaitStatus); status.Signal() == syscall.SIGKILL {
+				e.t.Errorf("daemon was killed during shutdown (SIGTERM grace %s)\n%s", daemonStopGrace, e.DaemonLog())
+			}
 		})
 	}
 	e.t.Cleanup(stop)
@@ -354,12 +369,18 @@ type Result struct {
 
 func (e *Env) Run(stdin string, args ...string) Result {
 	e.t.Helper()
-	cmd := exec.Command(e.Bin, args...)
+	ctx, cancel := context.WithTimeout(e.t.Context(), cliCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, e.Bin, args...)
+	cmd.WaitDelay = cliPipeGrace
 	cmd.Env = e.environ()
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		e.t.Fatalf("shephrd %s timed out after %s\nstdout: %s\nstderr: %s", strings.Join(args, " "), cliCommandTimeout, &stdout, &stderr)
+	}
 	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	if exit, ok := err.(*exec.ExitError); ok {
 		result.Code = exit.ExitCode()

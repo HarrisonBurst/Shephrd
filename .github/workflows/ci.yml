@@ -10,6 +10,7 @@ permissions:
 jobs:
   checks:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     env:
       GOFLAGS: -p=1
     strategy:
@@ -28,6 +29,8 @@ jobs:
           node-version: '24'
       - run: make test-docs
       - run: make test
+        env:
+          GO_TEST_FLAGS: ${{ runner.os == 'macOS' && '-timeout=15m' || '' }}
       - run: make test-extension
       - run: go vet ./...
       - run: git diff --check

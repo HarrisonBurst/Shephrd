@@ -13,7 +13,7 @@ install:
 	go install ./cmd/shephrd
 
 test:
-	go test ./...
+	go test $(GO_TEST_FLAGS) ./...
 
 test-docs:
 	go test . -run '^TestDocumentation$$' -count=1
