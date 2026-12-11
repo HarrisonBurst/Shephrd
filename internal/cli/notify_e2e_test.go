@@ -10,9 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
-	"time"
 
 	"shephrd/internal/notify"
 	"shephrd/internal/testkit"
@@ -73,45 +71,32 @@ func TestDaemonNotRunningIsWarned(t *testing.T) {
 	env.Refused("daemon_running", "daemon")
 }
 
-func TestDaemonFixtureRestartsAfterTransientSharedLock(t *testing.T) {
+func TestDaemonFixtureWaitsForItsChildWithoutStatusProbes(t *testing.T) {
 	t.Parallel()
 	env := initialized(t)
+	cli := env.Bin
+	launches := filepath.Join(env.Home, "daemon-launches")
+	probes := filepath.Join(env.Home, "daemon-probes")
+	env.Bin = filepath.Join(env.Home, "daemon-only")
+	fixtureFile(t, env.Bin, "#!/bin/sh\n"+
+		"if [ \"$1\" != daemon ]; then\n"+
+		"  printf '%s\\n' \"$*\" >> '"+probes+"'\n"+
+		"  exit 1\nfi\n"+
+		"printf '%s\\n' \"$$\" >> '"+launches+"'\n"+
+		"exec '"+cli+"' \"$@\"\n", 0o700)
+
 	stop := env.StartDaemon()
 	stop()
-	if !strings.Contains(env.DaemonLog(), `"stopped":true`) {
-		t.Fatal("initial daemon did not stop cleanly")
-	}
-	lock, err := os.Open(filepath.Join(env.Home, ".local", "share", "shephrd", "daemon.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		lock.Close()
-		t.Fatal(err)
-	}
-	refused := make(chan bool, 1)
-	go func() {
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			if strings.Contains(env.DaemonLog(), `"kind":"daemon_running"`) {
-				lock.Close()
-				refused <- true
-				return
-			}
-			select {
-			case <-t.Context().Done():
-				lock.Close()
-				refused <- false
-				return
-			case <-tick.C:
-			}
-		}
-	}()
 	env.StartDaemon()
-	if ok := <-refused; !ok {
-		t.Fatal("replacement did not encounter the shared lock")
+	pids := strings.Fields(mustRead(t, launches))
+	if len(pids) != 2 || pids[0] == pids[1] || mustReadIfExists(probes) != "" {
+		t.Fatalf("expected two distinct launches with no readiness commands: pids=%v probes=%q", pids, mustReadIfExists(probes))
 	}
+	log := env.DaemonLog()
+	if !strings.Contains(log, " daemon ready pid="+pids[0]+"\n") || !strings.Contains(log, " daemon ready pid="+pids[1]+"\n") {
+		t.Fatalf("missing child-specific startup diagnostics: %s", log)
+	}
+	env.Bin = cli
 	env.Refused("daemon_running", "daemon")
 }
 

@@ -91,6 +91,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
+	d.logf("daemon ready pid=%d", os.Getpid())
 	var version, seen int64
 	var last time.Time
 	for {

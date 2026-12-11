@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -159,87 +160,56 @@ func (e *Env) StartDaemon() func() {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { log.Close() })
-	type launch struct {
-		cmd               *exec.Cmd
-		logOffset         int64
-		done              chan struct{}
-		waitErr           error
-		started, exitedAt time.Time
+	info, err := log.Stat()
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	start := func() *launch {
-		info, err := log.Stat()
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		cmd := exec.Command(e.Bin, "daemon")
-		cmd.Env = e.environ()
-		cmd.Stdout, cmd.Stderr = log, log
-		p := &launch{cmd: cmd, logOffset: info.Size(), done: make(chan struct{}), started: time.Now()}
-		if err := cmd.Start(); err != nil {
-			e.t.Fatal(err)
-		}
-		go func() {
-			p.waitErr = cmd.Wait()
-			p.exitedAt = time.Now()
-			close(p.done)
-		}()
-		return p
+	cmd := exec.Command(e.Bin, "daemon")
+	cmd.Env = e.environ()
+	cmd.Stdout, cmd.Stderr = log, log
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		e.t.Fatal(err)
 	}
-	p := start()
-	started := p.started
+	done := make(chan struct{})
+	var waitErr error
+	var exitedAt time.Time
+	go func() {
+		waitErr = cmd.Wait()
+		exitedAt = time.Now()
+		close(done)
+	}()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			p.cmd.Process.Signal(syscall.SIGTERM)
-			<-p.done
+			cmd.Process.Signal(syscall.SIGTERM)
+			<-done
 		})
 	}
 	e.t.Cleanup(stop)
-	var ready, usedRepoList bool
-	var mainStatus, repoList Result
+	marker := fmt.Sprintf(" daemon ready pid=%d\n", cmd.Process.Pid)
+	var ready bool
 	e.t.Cleanup(func() {
 		if ready {
 			return
 		}
 		elapsed := time.Since(started).Round(time.Millisecond)
 		select {
-		case <-p.done:
-			e.t.Logf("daemon pid %d exited after %s: %v (wait error: %v); readiness failed after %s", p.cmd.Process.Pid, p.exitedAt.Sub(p.started).Round(time.Millisecond), p.cmd.ProcessState, p.waitErr, elapsed)
+		case <-done:
+			e.t.Logf("daemon pid %d exited after %s: %v (wait error: %v); readiness failed after %s", cmd.Process.Pid, exitedAt.Sub(started).Round(time.Millisecond), cmd.ProcessState, waitErr, elapsed)
 		default:
-			e.t.Logf("daemon pid %d has no observed exit after %s", p.cmd.Process.Pid, elapsed)
+			e.t.Logf("daemon pid %d has no observed exit after %s", cmd.Process.Pid, elapsed)
 		}
-		e.t.Logf("daemon log:\n%s", e.DaemonLog())
-		e.t.Logf("last readiness poll main status: exit=%d stdout=%q stderr=%q", mainStatus.Code, mainStatus.Stdout, mainStatus.Stderr)
-		if usedRepoList {
-			e.t.Logf("last readiness poll repo list: exit=%d stdout=%q stderr=%q", repoList.Code, repoList.Stdout, repoList.Stderr)
-		}
+		e.t.Logf("expected startup log %q; daemon log:\n%s", strings.TrimSpace(marker), e.DaemonLog())
 	})
 	e.Eventually("the daemon to hold its lock", func() bool {
-		mainStatus = e.Run("", "main", "status")
-		usedRepoList = mainStatus.Code != 0
-		r := mainStatus
-		if usedRepoList {
-			repoList = e.Run("", "repo", "list")
-			r = repoList
-		}
-		daemonAbsent := r.Code == 0 && strings.Contains(r.Stdout, "daemon_not_running")
+		body := e.DaemonLog()
 		select {
-		case <-p.done:
-			body := e.DaemonLog()
-			if daemonAbsent && p.waitErr != nil && p.logOffset < int64(len(body)) {
-				var refusal struct {
-					Error struct {
-						Kind string `json:"kind"`
-					} `json:"error"`
-				}
-				if json.Unmarshal([]byte(body[p.logOffset:]), &refusal) == nil && refusal.Error.Kind == "daemon_running" {
-					e.t.Logf("daemon pid %d refused the lock after %s, but no daemon is running; retrying", p.cmd.Process.Pid, p.exitedAt.Sub(p.started).Round(time.Millisecond))
-					p = start()
-				}
-			}
+		case <-done:
+			e.t.Fatal("daemon exited before startup was observed")
 			return false
 		default:
-			ready = r.Code == 0 && !daemonAbsent
+			ready = info.Size() < int64(len(body)) && strings.Contains(body[info.Size():], marker)
 			return ready
 		}
 	})
