@@ -79,7 +79,7 @@ An opt-in native Claude start/resume smoke test is available with `SHEPHRD_TEST_
 - [System design](docs/design.md): goal, principles and boundaries.
 - [System specs](docs/systems/): coordination, commands and SSH, plugins, session execution, notifications, artifacts and authority, guidance.
 - [Implementation plan](docs/implementation.md): how the core was built, and what remains.
-- [First-party plugins](plugins/): the GitHub forge, Herdr and cmux presentations, macOS notifications, and the Pi inbox extension.
+- [First-party plugins](plugins/): the GitHub forge, Herdr, cmux and Rex presentations, macOS notifications, and the Pi inbox extension.
 - The previous implementation is documented in [`docs/archive/`](docs/archive/) and remains in git history.
 
 ## Development
