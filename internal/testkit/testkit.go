@@ -154,31 +154,44 @@ func (e *Env) killRuns() {
 // StartDaemon runs shephrd daemon until the returned stop or the test ends.
 func (e *Env) StartDaemon() func() {
 	e.t.Helper()
-	cmd := exec.Command(e.Bin, "daemon")
-	cmd.Env = e.environ()
 	log, err := os.OpenFile(filepath.Join(e.Home, "daemon.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	cmd.Stdout, cmd.Stderr = log, log
-	started := time.Now()
-	if err := cmd.Start(); err != nil {
-		e.t.Fatal(err)
+	e.t.Cleanup(func() { log.Close() })
+	type launch struct {
+		cmd               *exec.Cmd
+		logOffset         int64
+		done              chan struct{}
+		waitErr           error
+		started, exitedAt time.Time
 	}
-	done := make(chan struct{})
-	var waitErr error
-	var exitedAt time.Time
-	go func() {
-		waitErr = cmd.Wait()
-		exitedAt = time.Now()
-		close(done)
-	}()
+	start := func() *launch {
+		info, err := log.Stat()
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		cmd := exec.Command(e.Bin, "daemon")
+		cmd.Env = e.environ()
+		cmd.Stdout, cmd.Stderr = log, log
+		p := &launch{cmd: cmd, logOffset: info.Size(), done: make(chan struct{}), started: time.Now()}
+		if err := cmd.Start(); err != nil {
+			e.t.Fatal(err)
+		}
+		go func() {
+			p.waitErr = cmd.Wait()
+			p.exitedAt = time.Now()
+			close(p.done)
+		}()
+		return p
+	}
+	p := start()
+	started := p.started
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			cmd.Process.Signal(syscall.SIGTERM)
-			<-done
-			log.Close()
+			p.cmd.Process.Signal(syscall.SIGTERM)
+			<-p.done
 		})
 	}
 	e.t.Cleanup(stop)
@@ -190,10 +203,10 @@ func (e *Env) StartDaemon() func() {
 		}
 		elapsed := time.Since(started).Round(time.Millisecond)
 		select {
-		case <-done:
-			e.t.Logf("daemon pid %d exited after %s: %v (wait error: %v); readiness failed after %s", cmd.Process.Pid, exitedAt.Sub(started).Round(time.Millisecond), cmd.ProcessState, waitErr, elapsed)
+		case <-p.done:
+			e.t.Logf("daemon pid %d exited after %s: %v (wait error: %v); readiness failed after %s", p.cmd.Process.Pid, p.exitedAt.Sub(p.started).Round(time.Millisecond), p.cmd.ProcessState, p.waitErr, elapsed)
 		default:
-			e.t.Logf("daemon pid %d has no observed exit after %s", cmd.Process.Pid, elapsed)
+			e.t.Logf("daemon pid %d has no observed exit after %s", p.cmd.Process.Pid, elapsed)
 		}
 		e.t.Logf("daemon log:\n%s", e.DaemonLog())
 		e.t.Logf("last readiness poll main status: exit=%d stdout=%q stderr=%q", mainStatus.Code, mainStatus.Stdout, mainStatus.Stderr)
@@ -209,8 +222,26 @@ func (e *Env) StartDaemon() func() {
 			repoList = e.Run("", "repo", "list")
 			r = repoList
 		}
-		ready = r.Code == 0 && !strings.Contains(r.Stdout, "daemon_not_running")
-		return ready
+		daemonAbsent := r.Code == 0 && strings.Contains(r.Stdout, "daemon_not_running")
+		select {
+		case <-p.done:
+			body := e.DaemonLog()
+			if daemonAbsent && p.waitErr != nil && p.logOffset < int64(len(body)) {
+				var refusal struct {
+					Error struct {
+						Kind string `json:"kind"`
+					} `json:"error"`
+				}
+				if json.Unmarshal([]byte(body[p.logOffset:]), &refusal) == nil && refusal.Error.Kind == "daemon_running" {
+					e.t.Logf("daemon pid %d refused the lock after %s, but no daemon is running; retrying", p.cmd.Process.Pid, p.exitedAt.Sub(p.started).Round(time.Millisecond))
+					p = start()
+				}
+			}
+			return false
+		default:
+			ready = r.Code == 0 && !daemonAbsent
+			return ready
+		}
 	})
 	return stop
 }
