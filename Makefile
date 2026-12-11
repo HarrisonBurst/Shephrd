@@ -1,6 +1,6 @@
 .PHONY: build plugins install test test-docs test-extension vet
 
-PLUGINS := github herdr cmux macos-notify
+PLUGINS := github herdr cmux rex macos-notify
 
 build:
 	go build -o bin/shephrd.tmp ./cmd/shephrd

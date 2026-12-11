@@ -1,7 +1,7 @@
 { lib, buildGoModule, release }:
 
 let
-  plugins = [ "github" "herdr" "cmux" "macos-notify" ];
+  plugins = [ "github" "herdr" "cmux" "rex" "macos-notify" ];
 in
 buildGoModule {
   pname = "shephrd";
