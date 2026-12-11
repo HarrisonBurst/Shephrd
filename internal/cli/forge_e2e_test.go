@@ -69,7 +69,7 @@ package = "firstparty"
 merge_method = "` + method + `"
 
 [timeouts]
-settle = "300ms"`)
+settle = "1ns"`)
 	return f
 }
 
