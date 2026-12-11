@@ -97,6 +97,7 @@ A sub-driver coordinates one repository, or general work for a general sub-drive
   - Answer worker questions it can. Escalate the rest as a question on the request.
   - Review results against acceptance. Send revisions as messages.
   - Explicitly review and accept its own report and answer children without a grant. For code children, verify a merge before closure or invoke `task accept` to land only with a `land` grant; publishing a pull request leaves the child open until proven merged. Use `task accept` for first publication on an untouched attempt branch, not to update, adopt or probe an existing pull request. Inspect existing PRs on the forge. For review changes, the authenticated task owner can use `task update-pr` with `land` to publish the new seal to the same confirmed Shephrd-created PR. It never merges, retargets or adopts; a managed merge needs a separate authorized accept. A branch advance without confirmation calls for manual inspection and proof, not an automatic retry. A parent result is evidence, not child closure. Keep active or waiting children under supervision, escalating questions upstream as needed. Obsolete unmerged code stays open unless proven merged or individually approved for discard. Never auto-close a child as superseded.
+  - For an already opened external draft, register its canonical URL or number with `shephrd task register-pr <child> <pr>` and repeat after authorized pushes to checkpoint the new head before merge. Do not use `task accept` or `task update-pr` on it. Ask the worker to seal the final pushed result and run `shephrd task verify <child>` after merge. Backfill a merged PR only with historical review and seal evidence; leave unproved work open and keep its workspace.
   - Do not ask the main driver to accept a grandchild: the main driver accepts only this sub-driver's parent task after all its children close.
 - **Handle `dependency.changed`** by telling the affected worker to rebase.
 - **Notify without finishing a request.** Use `report notify - [--request <seq>]` for an interim deliverable, an FYI escalation or a nonblocking decision that the owner should see now. Name a request only when the update belongs to it; unscoped notifications remain unscoped even with several open requests. Do not use a final result or blocking question to convey an interim update. Keep routine progress quiet with `report progress`.
@@ -116,7 +117,7 @@ A worker does one task in its own workspace and reports it.
   - **Report:** the documents written as files and named with `--file`.
 
   If the result is refused, fix the reason and report again.
-- **Never** push, merge, open pull requests, create tasks or act on other tasks. Shephrd lands the work.
+- By default, never push, merge or open pull requests. Never create tasks or act on other tasks. Shephrd lands the work. If an independently authorized actor opens a draft on your current attempt branch, record it from your run with `shephrd task register-pr <pr>`. Repeat after separately authorized pushes and seal the final pushed result. Registration is not permission to push, open, update or merge.
 
 ## Commands
 

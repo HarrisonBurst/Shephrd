@@ -36,6 +36,7 @@ type forgeRequest struct {
 	BodyExplicit  bool   `json:"body_explicit"`
 	Draft         bool   `json:"draft"`
 	DraftExplicit bool   `json:"draft_explicit"`
+	Historical    bool   `json:"historical"`
 	Commit        string `json:"commit"`
 	URL           string `json:"url"`
 }
@@ -49,6 +50,10 @@ type response struct {
 	MergeCommit string `json:"merge_commit,omitempty"`
 	Head        string `json:"head,omitempty"`
 	Target      string `json:"target,omitempty"`
+	RepoID      string `json:"repo_id,omitempty"`
+	ReviewID    string `json:"review_id,omitempty"`
+	ReviewedAt  string `json:"reviewed_at,omitempty"`
+	MergedAt    string `json:"merged_at,omitempty"`
 }
 
 var githubRemote = regexp.MustCompile(`^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+?)(\.git)?$`)
@@ -162,6 +167,8 @@ func handle(req forgeRequest, method string) (response, error) {
 		return response{}, err
 	}
 	switch req.Operation {
+	case "identify_pr":
+		return identifyPR(repo, req)
 	case "check_fresh":
 		if err := checkFresh(repo, req.Branch); err != nil {
 			return response{}, err

@@ -29,7 +29,7 @@ func compareDelta(req DeltaRequest) (*DeltaProof, error) {
 			return nil, unproven()
 		}
 	}
-	tip, err := branchTip(req.Repo, req.Branch)
+	tip, err := proofTip(req.Repo, req.Branch)
 	if err != nil {
 		return nil, err
 	}
@@ -53,31 +53,36 @@ func compareDelta(req DeltaRequest) (*DeltaProof, error) {
 	if err != nil {
 		return nil, unproven()
 	}
+	result, err := replayDelta(req.Repo, req.Base, req.Commit, premerge)
+	if err != nil {
+		return nil, unproven()
+	}
+	return &DeltaProof{Premerge: premerge, ExpectedTree: result, CarrierTree: carrierTree}, nil
+}
+
+func replayDelta(repo, base, head, premerge string) (string, error) {
 	dir, err := os.MkdirTemp("", "shephrd-delta-")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer os.RemoveAll(dir)
 	index := filepath.Join(dir, "index")
 	run := func(input []byte, args ...string) ([]byte, error) {
-		cmd := exec.Command("git", append([]string{"-C", req.Repo}, args...)...)
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
 		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
 		cmd.Stdin = bytes.NewReader(input)
 		return cmd.Output()
 	}
-	patch, err := run(nil, "diff", "--binary", "--full-index", req.Base, req.Commit)
+	patch, err := run(nil, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", base, head)
 	if err != nil {
-		return nil, unproven()
+		return "", err
 	}
 	if _, err := run(nil, "read-tree", premerge); err != nil {
-		return nil, unproven()
+		return "", err
 	}
 	if _, err := run(patch, "apply", "--cached", "-"); err != nil {
-		return nil, unproven()
+		return "", err
 	}
 	result, err := run(nil, "write-tree")
-	if err != nil {
-		return nil, unproven()
-	}
-	return &DeltaProof{Premerge: premerge, ExpectedTree: strings.TrimSpace(string(result)), CarrierTree: carrierTree}, nil
+	return strings.TrimSpace(string(result)), err
 }

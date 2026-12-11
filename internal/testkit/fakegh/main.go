@@ -12,25 +12,35 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type pr struct {
-	Number      int    `json:"number"`
-	Repo        string `json:"repo"`
-	Head        string `json:"head"`
-	Base        string `json:"base"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	IsDraft     bool   `json:"isDraft"`
-	State       string `json:"state"`
-	MergeCommit string `json:"merge_commit"`
-	MergedHead  string `json:"merged_head"`
+	Number      int       `json:"number"`
+	Repo        string    `json:"repo"`
+	Head        string    `json:"head"`
+	Base        string    `json:"base"`
+	Title       string    `json:"title"`
+	Body        string    `json:"body"`
+	IsDraft     bool      `json:"isDraft"`
+	State       string    `json:"state"`
+	MergeCommit string    `json:"merge_commit"`
+	MergedHead  string    `json:"merged_head"`
+	MergedAt    time.Time `json:"merged_at,omitempty"`
+	BaseRepoID  int       `json:"base_repo_id,omitempty"`
+	HeadRepoID  int       `json:"head_repo_id,omitempty"`
+	APIHead     string    `json:"api_head,omitempty"`
+	HeadReview  string    `json:"head_review,omitempty"`
 }
 
 var dir = filepath.Join(os.Getenv("HOME"), ".fakegh")
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 4 && args[0] == "api" && args[1] == "--hostname" && args[2] == "github.com" {
+		api(args[3])
+		return
+	}
 	if len(args) < 2 || args[0] != "pr" {
 		fail("fakegh supports pr commands only")
 	}
@@ -139,7 +149,7 @@ func main() {
 			fail("pull request head changed")
 		}
 		p.MergeCommit = merge(*p, flags)
-		p.State = "MERGED"
+		p.State, p.MergedAt = "MERGED", time.Now().UTC()
 		save(prs)
 	default:
 		fail("unsupported pr command " + args[1])
@@ -174,6 +184,47 @@ func merge(p pr, flags map[string]string) string {
 		git(clone, "push", "-q", "origin", p.Base)
 	}
 	return git(clone, "rev-parse", "HEAD")
+}
+
+func api(endpoint string) {
+	for _, p := range load() {
+		prefix := "repos/" + p.Repo + "/pulls/" + strconv.Itoa(p.Number)
+		if endpoint == prefix+"/reviews?per_page=100" {
+			reviews := []map[string]any{}
+			if p.HeadReview != "" {
+				reviews = append(reviews, map[string]any{"id": 123, "commit_id": p.HeadReview, "state": "APPROVED", "submitted_at": p.MergedAt.Add(-time.Millisecond)})
+			}
+			json.NewEncoder(os.Stdout).Encode(reviews)
+			return
+		}
+		if endpoint != prefix {
+			continue
+		}
+		baseID, headID := p.BaseRepoID, p.HeadRepoID
+		if baseID == 0 {
+			baseID = 1
+		}
+		if headID == 0 {
+			headID = 1
+		}
+		state, head := strings.ToLower(p.State), p.APIHead
+		var mergedAt *time.Time
+		if state == "merged" {
+			state, mergedAt = "closed", &p.MergedAt
+			if head == "" {
+				head = p.MergedHead
+			}
+		} else if head == "" {
+			head = git(p.Repo, "rev-parse", "refs/heads/"+p.Head)
+		}
+		ref := func(name, sha string, id int) map[string]any {
+			return map[string]any{"ref": name, "sha": sha, "repo": map[string]any{"id": id, "full_name": p.Repo}}
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"number": p.Number, "html_url": url(p), "state": state, "merged": mergedAt != nil,
+			"merged_at": mergedAt, "merge_commit_sha": p.MergeCommit, "base": ref(p.Base, "", baseID), "head": ref(p.Head, head, headID)})
+		return
+	}
+	fail("unknown API endpoint " + endpoint)
 }
 
 func git(dir string, args ...string) string {
