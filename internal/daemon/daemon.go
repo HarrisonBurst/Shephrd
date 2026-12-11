@@ -201,20 +201,22 @@ func (d *Daemon) observe(ctx context.Context, x *execution.Executor, cfg *config
 		reason := ""
 		if host, err := x.Host(r.Host); err == nil {
 			var exit execution.ExitResponse
-			if host.Call(ctx, "exit_record", execution.RunDirRequest{RunDir: r.Dir}, &exit) == nil && exit.Found {
+			if host.Call(ctx, "exit_record", execution.RunDirRequest{RunDir: r.Dir}, &exit) == nil && exit.Matches(r) {
 				if !r.TurnReported && r.Endpoint != "" {
 					if ended, err := time.Parse(time.RFC3339Nano, exit.Record.Time); err == nil && time.Since(ended) < turnGrace {
 						continue
 					}
 				}
-				if r.TurnReported {
+				if r.LaunchState == "admitted" {
+					reason = "start_failed"
+				} else if r.TurnReported {
 					reason = "turn_ended"
 				} else {
 					reason = "no_report"
 				}
 			}
 		}
-		if reason == "" {
+		if reason == "" && r.LaunchState != "admitted" {
 			switch {
 			case t.Role == "worker" && r.TurnReported && idle >= turnGrace:
 				reason = "turn_ended"

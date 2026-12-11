@@ -96,7 +96,7 @@ func taskStop(a *app) *cobra.Command {
 	var tree, abandon bool
 	cmd := &cobra.Command{Use: "stop <task>", Short: "Stop a task's current run, or with --tree its whole subtree", Args: cobra.ExactArgs(1)}
 	cmd.Flags().BoolVar(&tree, "tree", false, "stop every running task in the subtree")
-	cmd.Flags().BoolVar(&abandon, "abandon", false, "recover a PID-less unknown presentation run after its endpoint is absent")
+	cmd.Flags().BoolVar(&abandon, "abandon", false, "recover a legacy PID-less unknown presentation run after its endpoint is absent")
 	cmd.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
 		caller, db, t, err := a.readTask(args[0])
 		if err != nil {
@@ -262,11 +262,12 @@ func reportCommand(a *app) *cobra.Command {
 }
 
 func privateRunCommands(a *app) []*cobra.Command {
-	var pid int
+	var pid, protocol int
 	var start string
 	started := &cobra.Command{Use: "_started", Hidden: true, Args: cobra.NoArgs}
 	started.Flags().IntVar(&pid, "pid", 0, "")
 	started.Flags().StringVar(&start, "start", "", "")
+	started.Flags().IntVar(&protocol, "launch-protocol", 0, "")
 	started.RunE = a.run(func(*cobra.Command, []string) (any, error) {
 		caller, err := a.identity()
 		if err != nil {
@@ -279,14 +280,21 @@ func privateRunCommands(a *app) []*cobra.Command {
 		if err != nil {
 			return nil, err
 		}
-		refused := false
+		refused, admitted := false, false
 		err = db.Write(a.ctx, func(tx *store.Tx) error {
-			if err := coord.RequireCurrent(tx, caller); err != nil {
-				return err
-			}
-			r, err := coord.LoadRun(tx, caller.Run)
+			r, err := a.currentSupervisorRun(tx)
 			if err != nil {
 				return err
+			}
+			if r.LaunchState != "" {
+				if err := coord.AdmitLaunch(tx, r, protocol, pid, start); err != nil {
+					return err
+				}
+				admitted = true
+				return nil
+			}
+			if protocol != 0 {
+				return fault.New("launch_protocol", "run %d has a legacy launch", r.ID)
 			}
 			if r.StopReason != "" || r.Liveness == "unknown" {
 				refused = true
@@ -302,6 +310,36 @@ func privateRunCommands(a *app) []*cobra.Command {
 		if err == nil && refused {
 			err = fault.New("run_stopped", "run %d was stopped before its supervisor started", caller.Run)
 		}
+		if admitted {
+			return map[string]any{"run": caller.Run, "admitted": true}, err
+		}
+		return map[string]any{"run": caller.Run}, err
+	})
+	var readyPID int
+	var readyStart, readySession string
+	ready := &cobra.Command{Use: "_ready", Hidden: true, Args: cobra.NoArgs}
+	ready.Flags().IntVar(&readyPID, "pid", 0, "")
+	ready.Flags().StringVar(&readyStart, "start", "", "")
+	ready.Flags().StringVar(&readySession, "session", "", "")
+	ready.RunE = a.run(func(*cobra.Command, []string) (any, error) {
+		caller, err := a.identity()
+		if err != nil {
+			return nil, err
+		}
+		if caller.Kind != "run" {
+			return nil, fault.New("not_a_run", "only a supervisor records readiness")
+		}
+		db, err := a.store()
+		if err != nil {
+			return nil, err
+		}
+		err = db.Write(a.ctx, func(tx *store.Tx) error {
+			r, err := a.currentSupervisorRun(tx)
+			if err != nil {
+				return err
+			}
+			return coord.ReadyLaunch(tx, r, readyPID, readyStart, readySession)
+		})
 		return map[string]any{"run": caller.Run}, err
 	})
 	turn := &cobra.Command{Use: "_turn", Hidden: true, Args: cobra.NoArgs}
@@ -326,7 +364,15 @@ func privateRunCommands(a *app) []*cobra.Command {
 		}
 		return map[string]any{"ended": r.TurnReported}, nil
 	})
-	return []*cobra.Command{started, turn}
+	return []*cobra.Command{started, ready, turn}
+}
+
+func (a *app) currentSupervisorRun(tx *store.Tx) (*coord.Run, error) {
+	caller, run, err := coord.RunCaller(tx, a.req.RunToken)
+	if err != nil {
+		return nil, err
+	}
+	return run, coord.RequireCurrent(tx, caller)
 }
 
 func workspaceCommand(a *app) *cobra.Command {

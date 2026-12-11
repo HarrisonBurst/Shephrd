@@ -73,7 +73,7 @@ func upgradeBinaries(t *testing.T) (string, string) {
 		return path
 	}
 	v1 := build(legacy, "fixture-v1")
-	if err := os.WriteFile(filepath.Join(migrations, "0007_upgrade_probe.sql"), []byte("ALTER TABLE landings ADD COLUMN upgrade_probe TEXT NOT NULL DEFAULT '';\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(migrations, "0008_upgrade_probe.sql"), []byte("ALTER TABLE landings ADD COLUMN upgrade_probe TEXT NOT NULL DEFAULT '';\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return v1, build(legacy, "fixture-v2")
@@ -156,7 +156,7 @@ func TestActiveRunSurvivesStoreMigration(t *testing.T) {
 			env.Eventually("v1 progress from active harness", func() bool {
 				return len(env.Calls()) >= 2 && env.Task("t_1")["state"] == "running"
 			})
-			if migrationVersion(t, env) != 6 {
+			if migrationVersion(t, env) != 7 {
 				t.Fatal("v1 migration chain is incomplete")
 			}
 			var spec struct {
@@ -169,7 +169,7 @@ func TestActiveRunSurvivesStoreMigration(t *testing.T) {
 			if !strings.Contains(callsFor(env, "t_1", 0)[0]["brief"].(string), "Run Shephrd as `"+path+"`") {
 				t.Fatal("brief did not advertise installed CLI")
 			}
-			pid := int(run["pid"].(float64))
+			pid := int(launchRun(env)["pid"].(float64))
 			identity, err := proc.Of(pid)
 			if err != nil || identity.Probe() != "live" {
 				t.Fatalf("v1 supervisor %d: %v", pid, err)
@@ -188,7 +188,7 @@ func TestActiveRunSurvivesStoreMigration(t *testing.T) {
 			env.Bin = v2
 			env.OK("task", "show", "t_1")
 			env.StartDaemon()
-			if migrationVersion(t, env) != 7 {
+			if migrationVersion(t, env) != 8 {
 				t.Fatal("v2 did not migrate the store")
 			}
 			old := env.Bin

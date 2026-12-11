@@ -404,8 +404,13 @@ func TestReconcileFindsALostRun(t *testing.T) {
 	env, _ := withHarness(t)
 	env.Script(map[string][][]action{"t_1": {{{"sleep": "60s"}}}})
 	env.OK("task", "create", "--repo", "api", "--objective", "Work")
-	run := env.OK("task", "start", "t_1")["run"].(map[string]any)
+	env.OK("task", "start", "t_1")
 	env.Eventually("the harness to start", func() bool { return len(callsFor(env, "t_1", 0)) == 1 })
+	run := launchRun(env)
+	path := filepath.Join(run["dir"].(string), "exit.json")
+	if err := os.WriteFile(path, []byte(`{"status":99,"session":"stale-session","run_id":12345,"supervisor_pid":1,"supervisor_start_time":"stale"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	syscall.Kill(-int(run["pid"].(float64)), syscall.SIGKILL)
 	env.Eventually("the process group to be gone", func() bool { return syscall.Kill(-int(run["pid"].(float64)), 0) != nil })
 	reconciled := env.OK("workspace", "reconcile")
@@ -414,6 +419,9 @@ func TestReconcileFindsALostRun(t *testing.T) {
 	}
 	if task := env.Task("t_1"); task["state"] != "held" || task["reason"] != "lost" {
 		t.Fatalf("after reconcile: %v", task)
+	}
+	if run := launchRun(env); run["exit_status"] != float64(-1) {
+		t.Fatalf("accepted unbound exit evidence: %v", run)
 	}
 	env.OK("task", "resume", "t_1")
 	env.WaitState("t_1", "done")

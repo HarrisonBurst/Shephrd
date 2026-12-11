@@ -128,26 +128,16 @@ func TestInterruptedPresentationBeforeSupervisorIdentity(t *testing.T) {
 	if run["liveness"] != "starting" || run["pid"] != nil || run["endpoint"] != nil || run["exit_status"] != nil {
 		t.Fatalf("interrupted run: %v", run)
 	}
-	ageRun(t, env, run)
 	env.OK("workspace", "reconcile")
-	if task := env.Task("t_1"); task["state"] != "held" || task["reason"] != "start_failed" {
-		t.Fatalf("task after reconciliation: %v", task)
+	if run := launchRun(env); run["launch_state"] != "pending" || run["endpoint"] == nil {
+		t.Fatalf("expected endpoint receipt without startup proof: %v", run)
 	}
-	if current := env.OK("task", "log", "t_1")["run"].(map[string]any); current["liveness"] != "unknown" {
-		t.Fatalf("run after reconciliation: %v", current)
-	}
-	env.Refused("liveness_unknown", "task", "resume", "t_1")
-	env.Refused("liveness_unknown", "task", "retry", "t_1")
-	env.OK("task", "stop", "t_1", "--abandon")
-	if current := env.OK("task", "log", "t_1")["run"].(map[string]any); current["liveness"] != "exited" || current["stop_reason"] != "abandoned" {
-		t.Fatalf("abandoned run: %v", current)
-	}
-	if task := env.Task("t_1"); task["state"] != "held" {
-		t.Fatalf("abandoned task: %v", task)
-	}
+	expireLaunch(t, env, false)
+	env.OK("workspace", "reconcile")
+	checkRevoked(t, env)
 }
 
-func TestInterruptedPIDLessPresentationStartCanBeAbandoned(t *testing.T) {
+func TestLostRemoteLaunchReplyDoesNotPreventRevocation(t *testing.T) {
 	m := threeMachines(t)
 	m.laptop.InstallHarnesses()
 	installHerdr(t, m.laptop)
@@ -167,23 +157,13 @@ func TestInterruptedPIDLessPresentationStartCanBeAbandoned(t *testing.T) {
 	if run["pid"] != nil || run["endpoint"] != nil || run["exit_status"] != nil || len(herdrPanes(m.laptop)) != 1 {
 		t.Fatalf("interrupted launch: %v; panes: %v", run, herdrPanes(m.laptop))
 	}
-	ageRun(t, m.home, run)
 	m.home.OK("workspace", "reconcile")
-	if task := m.home.Task("t_1"); task["state"] != "held" || task["reason"] != "start_failed" {
-		t.Fatalf("task after reconciliation: %v", task)
+	if run := launchRun(m.home); run["launch_state"] != "pending" || run["endpoint"] == nil {
+		t.Fatalf("expected endpoint receipt without startup proof: %v", run)
 	}
-	if current := m.home.OK("task", "log", "t_1")["run"].(map[string]any); current["liveness"] != "unknown" {
-		t.Fatalf("run after reconciliation: %v", current)
-	}
-	m.home.Refused("liveness_unknown", "task", "resume", "t_1")
-	m.home.Refused("liveness_unknown", "task", "retry", "t_1")
-	m.home.OK("task", "stop", "t_1", "--abandon")
-	if current := m.home.OK("task", "log", "t_1")["run"].(map[string]any); current["liveness"] != "exited" || current["stop_reason"] != "abandoned" {
-		t.Fatalf("abandoned run: %v", current)
-	}
-	if task := m.home.Task("t_1"); task["state"] != "held" {
-		t.Fatalf("abandoned task: %v", task)
-	}
+	expireLaunch(t, m.home, false)
+	m.home.OK("workspace", "reconcile")
+	checkRevoked(t, m.home)
 }
 
 func TestSessionsRunInAPresentation(t *testing.T) {
@@ -353,36 +333,6 @@ func TestFailedHarnessStartKeepsItsTerminalForInspection(t *testing.T) {
 	env.StartDaemon()
 	time.Sleep(32 * time.Second)
 	waitStateFromDaemon(t, env, "t_1", "held")
-}
-
-func TestStoppingBeforeSupervisorStartRefusesItsHarness(t *testing.T) {
-	env := withHerdr(t)
-	dir := filepath.Join(env.Home, ".fakeherdr")
-	os.MkdirAll(dir, 0o700)
-	marker := filepath.Join(dir, "pause-before-run")
-	os.WriteFile(marker, nil, 0o600)
-	env.OK("task", "create", "--repo", "api", "--objective", "Work")
-	started := make(chan testkit.Result, 1)
-	go func() { started <- env.Run("", "task", "start", "t_1") }()
-	env.Eventually("the supervisor launch to wait in its new pane", func() bool {
-		return len(herdrPanes(env)) == 1
-	})
-	env.Refused("stop_unconfirmed", "task", "stop", "t_1")
-	os.Remove(marker)
-	if result := <-started; result.Code != 0 {
-		t.Fatalf("start: %+v", result)
-	}
-	env.Eventually("the refused supervisor to exit", func() bool {
-		return herdrPanes(env)[0]["closed"] == true
-	})
-	env.OK("workspace", "reconcile")
-	if len(callsFor(env, "t_1", 0)) != 0 {
-		t.Fatalf("a harness started after stop: %v", env.Calls())
-	}
-	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["liveness"] != "exited" {
-		log, _ := os.ReadFile(filepath.Join(env.Home, ".fakeherdr", "p1.log"))
-		t.Fatalf("the stopped supervisor was not reconciled: %v; pane log: %s", run, log)
-	}
 }
 
 func TestStoppingAPresentedRunClosesItsPane(t *testing.T) {

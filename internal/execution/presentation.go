@@ -13,8 +13,6 @@ import (
 )
 
 type LaunchResponse struct {
-	PID      int    `json:"pid,omitempty"`
-	Start    string `json:"start,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
 }
 
@@ -35,33 +33,6 @@ type PresentationResponse struct {
 
 func tokenPath(runDir string) string    { return filepath.Join(runDir, "token") }
 func endpointPath(runDir string) string { return filepath.Join(runDir, "endpoint") }
-
-// present starts the supervisor inside a terminal from the host's
-// presentation provider. The run token waits in a private file the
-// supervisor removes, so it never appears in a command line or a screen.
-func present(ctx context.Context, env HostEnv, req LaunchRequest) (string, error) {
-	body, err := json.Marshal(req.Spec)
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(req.RunDir, "run.json"), body, 0o600); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(tokenPath(req.RunDir), []byte(req.Token), 0o600); err != nil {
-		return "", err
-	}
-	command := "clear; exec " + shellQuote(env.Self) + " _run " + shellQuote(req.RunDir)
-	resp, err := presentation(ctx, env, PresentationRequest{Operation: "open", Title: req.Title, Workspace: req.Spec.Workspace})
-	if err != nil {
-		os.Remove(tokenPath(req.RunDir))
-		return "", err
-	}
-	if err := os.WriteFile(endpointPath(req.RunDir), []byte(resp.Endpoint), 0o600); err != nil {
-		return "", err
-	}
-	_, err = presentation(ctx, env, PresentationRequest{Operation: "run", Command: command, Endpoint: resp.Endpoint})
-	return resp.Endpoint, err
-}
 
 func presentation(ctx context.Context, env HostEnv, req PresentationRequest) (PresentationResponse, error) {
 	if env.Plugins == nil {

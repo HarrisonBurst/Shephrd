@@ -3,6 +3,7 @@ package execution
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,21 +18,25 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"shephrd/internal/coord"
 	"shephrd/internal/proc"
 )
 
 // RunSpec is what the launcher hands the supervisor in the run directory.
 // The run token travels only in the supervisor's environment.
 type RunSpec struct {
-	Command   []string          `json:"command"`
-	Env       map[string]string `json:"env,omitempty"`
-	Workspace string            `json:"workspace"`
-	Harness   string            `json:"harness"`
-	Shephrd   string            `json:"shephrd"`
-	Config    string            `json:"config"`
-	Path      string            `json:"path"`
-	Home      string            `json:"home"`
-	Account   []string          `json:"account,omitempty"`
+	RunID          int64             `json:"run_id,omitempty"`
+	LaunchProtocol int               `json:"launch_protocol,omitempty"`
+	Command        []string          `json:"command"`
+	Env            map[string]string `json:"env,omitempty"`
+	Workspace      string            `json:"workspace"`
+	Harness        string            `json:"harness"`
+	Session        string            `json:"session,omitempty"`
+	Shephrd        string            `json:"shephrd"`
+	Config         string            `json:"config"`
+	Path           string            `json:"path"`
+	Home           string            `json:"home"`
+	Account        []string          `json:"account,omitempty"`
 	// Interactive runs the harness's own UI on the supervisor's terminal.
 	Interactive bool   `json:"interactive,omitempty"`
 	Label       string `json:"label,omitempty"`
@@ -42,44 +47,38 @@ type RunSpec struct {
 var TurnGrace = 5 * time.Second
 
 type ExitRecord struct {
-	Status  int    `json:"status"`
-	Session string `json:"session,omitempty"`
-	Time    string `json:"time"`
+	Status              int    `json:"status"`
+	Session             string `json:"session,omitempty"`
+	Time                string `json:"time"`
+	RunID               int64  `json:"run_id,omitempty"`
+	SupervisorPID       int    `json:"supervisor_pid,omitempty"`
+	SupervisorStartTime string `json:"supervisor_start_time,omitempty"`
 }
 
 func LogPath(runDir string) string   { return filepath.Join(runDir, "session.log") }
 func ExitPath(runDir string) string  { return filepath.Join(runDir, "exit.json") }
 func BriefPath(runDir string) string { return filepath.Join(runDir, "brief.md") }
 
-// Launch starts the supervisor for a prepared run in its own session, so
-// the supervisor and the harness form one process group.
-func Launch(runDir, supervisor string, spec RunSpec, token string) (proc.Identity, error) {
-	body, err := json.Marshal(spec)
-	if err != nil {
-		return proc.Identity{}, err
-	}
-	if err := os.WriteFile(filepath.Join(runDir, "run.json"), body, 0o600); err != nil {
-		return proc.Identity{}, err
-	}
+func spawnSupervisor(runDir, supervisor string, spec RunSpec) error {
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return proc.Identity{}, err
+		return err
 	}
 	defer devnull.Close()
 	supervisorLog, err := os.OpenFile(filepath.Join(runDir, "supervisor.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return proc.Identity{}, err
+		return err
 	}
 	defer supervisorLog.Close()
 	cmd := exec.Command(supervisor, "_run", runDir)
-	cmd.Env = spec.environment(token)
+	cmd.Env = spec.environment("")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, supervisorLog, supervisorLog
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return proc.Identity{}, err
+		return err
 	}
 	go cmd.Wait()
-	return proc.Of(cmd.Process.Pid)
+	return nil
 }
 
 func (s RunSpec) environment(token string) []string {
@@ -92,36 +91,66 @@ func (s RunSpec) environment(token string) []string {
 func Supervise(runDir string) int {
 	body, err := os.ReadFile(filepath.Join(runDir, "run.json"))
 	if err != nil {
-		return failSupervise(runDir, "read run.json: "+err.Error())
+		fmt.Fprintln(os.Stderr, "read run.json:", err)
+		return 1
 	}
 	var spec RunSpec
 	if err := json.Unmarshal(body, &spec); err != nil {
-		return failSupervise(runDir, "decode run.json: "+err.Error())
+		fmt.Fprintln(os.Stderr, "decode run.json:", err)
+		return 1
+	}
+	legacy := spec.LaunchProtocol == 0 && spec.RunID == 0
+	record := ExitRecord{}
+	canWriteExit := legacy
+	fail := func(message string) int {
+		fmt.Fprintln(os.Stderr, message)
+		if canWriteExit {
+			record.Status, record.Time = 1, time.Now().UTC().Format(time.RFC3339Nano)
+			if err := writeRunJSON(ExitPath(runDir), record); err != nil {
+				fmt.Fprintln(os.Stderr, "write exit record:", err)
+			}
+		}
+		return 1
+	}
+	if !legacy && (spec.LaunchProtocol != coord.LaunchProtocol || spec.RunID < 1) {
+		return fail("invalid launch protocol or run ID")
 	}
 	syscall.Setpgid(0, 0)
-	if spec.Interactive {
+	if legacy && spec.Interactive {
 		foreground()
 	}
 	token := os.Getenv("SHEPHRD_RUN_TOKEN")
-	if token == "" {
+	if token == "" || !legacy {
 		if token, err = readToken(runDir); err != nil {
-			return failSupervise(runDir, err.Error())
+			return fail(err.Error())
 		}
 	}
 	self, err := proc.Of(os.Getpid())
 	if err != nil {
-		return failSupervise(runDir, "identify supervisor: "+err.Error())
+		return fail("identify supervisor: " + err.Error())
 	}
-	if err := spec.shephrd(token, "_started", "--pid", strconv.Itoa(self.PID), "--start", self.Start); err != nil {
-		return failSupervise(runDir, "record start: "+err.Error())
+	identity := []string{"--pid", strconv.Itoa(self.PID), "--start", self.Start}
+	if legacy {
+		if err := spec.shephrd(token, append([]string{"_started"}, identity...)...); err != nil {
+			return fail("record start: " + err.Error())
+		}
+	} else {
+		if err := spec.admit(token, identity); err != nil {
+			return fail("record admission: " + err.Error())
+		}
+		record.RunID, record.SupervisorPID, record.SupervisorStartTime = spec.RunID, self.PID, self.Start
+		canWriteExit = true
+		if spec.Interactive {
+			foreground()
+		}
 	}
 	log, err := os.OpenFile(LogPath(runDir), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return failSupervise(runDir, "open session log: "+err.Error())
+		return fail("open session log: " + err.Error())
 	}
 	if len(spec.Command) == 0 {
 		log.Close()
-		return failSupervise(runDir, "harness provider returned no command")
+		return fail("harness provider returned no command")
 	}
 	cmd := exec.Command(spec.Command[0], spec.Command[1:]...)
 	cmd.Dir = spec.Workspace
@@ -141,6 +170,12 @@ func Supervise(runDir string) int {
 		fmt.Fprintf(log, "\nshephrd: harness failed to start: %v\n", err)
 		status = 127
 	} else {
+		if !legacy {
+			record.Session = spec.Session
+			if _, err := spec.launchCallback(token, "_ready", append(identity, "--session", spec.Session)...); err != nil {
+				fmt.Fprintln(log, "shephrd: record readiness:", err)
+			}
+		}
 		done := make(chan struct{})
 		if spec.Interactive {
 			go spec.endTurn(token, cmd.Process, done)
@@ -153,7 +188,7 @@ func Supervise(runDir string) int {
 		}
 	}
 	log.Close()
-	record := ExitRecord{Status: status, Time: time.Now().UTC().Format(time.RFC3339)}
+	record.Status, record.Time = status, time.Now().UTC().Format(time.RFC3339Nano)
 	switch {
 	case spec.Harness == "codex" && spec.Interactive:
 		record.Session = codexInteractiveSession(spec.Home, spec.Workspace, started)
@@ -168,7 +203,7 @@ func Supervise(runDir string) int {
 			fmt.Printf("\nShephrd run ended without a completed report. Read its log: shephrd task log %s\nPress Enter to leave this terminal.\n", filepath.Base(filepath.Dir(runDir)))
 		}
 	}
-	if err := writeExitRecord(runDir, record); err != nil {
+	if err := writeRunJSON(ExitPath(runDir), record); err != nil {
 		fmt.Fprintln(os.Stderr, "write exit record:", err)
 		return 1
 	}
@@ -195,7 +230,39 @@ func (s RunSpec) shephrd(token string, args ...string) error {
 }
 
 func (s RunSpec) shephrdOutput(token string, args ...string) ([]byte, error) {
-	cmd := exec.Command(s.Shephrd, args...)
+	return s.callback(context.Background(), token, args...)
+}
+
+func (s RunSpec) launchCallback(token, command string, flags ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.callback(ctx, token, append([]string{command}, flags...)...)
+}
+
+func (s RunSpec) admit(token string, identity []string) error {
+	var last error
+	for range 2 {
+		body, err := s.launchCallback(token, "_started", append([]string{"--launch-protocol", strconv.Itoa(s.LaunchProtocol)}, identity...)...)
+		if err == nil {
+			var reply struct {
+				Run      int64 `json:"run"`
+				Admitted bool  `json:"admitted"`
+			}
+			if json.Unmarshal(body, &reply) == nil && reply.Admitted && reply.Run == s.RunID {
+				return nil
+			}
+			err = errors.New("no matching admission receipt")
+		}
+		last = err
+	}
+	return last
+}
+
+func (s RunSpec) callback(ctx context.Context, token string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, s.Shephrd, args...)
+	if _, bounded := ctx.Deadline(); bounded {
+		cmd.WaitDelay = time.Second
+	}
 	cmd.Env = s.environment(token)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -273,22 +340,6 @@ func waitForInputOrSignal() {
 	case <-input:
 	case <-signals:
 	}
-}
-
-func failSupervise(runDir, message string) int {
-	fmt.Fprintln(os.Stderr, message)
-	if err := writeExitRecord(runDir, ExitRecord{Status: 1, Time: time.Now().UTC().Format(time.RFC3339)}); err != nil {
-		fmt.Fprintln(os.Stderr, "write exit record:", err)
-	}
-	return 1
-}
-
-func writeExitRecord(runDir string, record ExitRecord) error {
-	body, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(ExitPath(runDir), body, 0o600)
 }
 
 func ReadExit(runDir string) (ExitRecord, bool) {

@@ -48,14 +48,15 @@ type HarnessCall struct {
 }
 
 type HostInfo struct {
-	Host          string   `json:"host"`
-	Version       string   `json:"version"`
-	Protocol      int      `json:"protocol"`
-	DataDir       string   `json:"data_dir"`
-	Harnesses     []string `json:"harnesses"`
-	Presentations []string `json:"presentations"`
-	Presentation  string   `json:"presentation,omitempty"`
-	Shephrd       string   `json:"shephrd"`
+	Host           string   `json:"host"`
+	Version        string   `json:"version"`
+	Protocol       int      `json:"protocol"`
+	LaunchProtocol int      `json:"launch_protocol,omitempty"`
+	DataDir        string   `json:"data_dir"`
+	Harnesses      []string `json:"harnesses"`
+	Presentations  []string `json:"presentations"`
+	Presentation   string   `json:"presentation,omitempty"`
+	Shephrd        string   `json:"shephrd"`
 }
 
 func LocalEnv(cfg *config.Config, getenv config.Getenv) (HostEnv, error) {

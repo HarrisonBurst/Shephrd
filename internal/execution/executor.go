@@ -105,6 +105,9 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 	if err != nil {
 		return nil, err
 	}
+	if info.LaunchProtocol != coord.LaunchProtocol {
+		return nil, fault.New("launch_protocol", "host %s does not support launch protocol %d", chosen.Host, coord.LaunchProtocol)
+	}
 	if !slices.Contains(info.Harnesses, chosen.Harness) {
 		return nil, fault.New("unknown_harness", "host %s has no harness %q installed; it has %v", chosen.Host, chosen.Harness, info.Harnesses)
 	}
@@ -169,7 +172,11 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 			if t, err = coord.Load(tx, taskID); err != nil {
 				return err
 			}
-			if err := coord.SetWorkspaceState(tx, caller, a, "held", prepared.Base); err != nil {
+			state := "held"
+			if repo.Setup != "" {
+				state = "unknown"
+			}
+			if err := coord.SetWorkspaceState(tx, caller, a, state, prepared.Base); err != nil {
 				return err
 			}
 			if err := coord.CheckRunnable(tx, t, purpose); err != nil {
@@ -178,15 +185,14 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 			if err := coord.AdoptAttempt(tx, caller, t, a); err != nil {
 				return err
 			}
-			run, token, err = coord.BeginRun(tx, caller, t, purpose, runDir(t))
+			run, token, err = coord.BeginLaunch(tx, caller, t, purpose, runDir(t))
 			return err
 		})
 		if err != nil {
 			return nil, err
 		}
 		if repo.Setup != "" {
-			if err := host.Call(ctx, "setup", SetupRequest{Path: a.Workspace, Command: repo.Setup, Log: filepath.Join(run.Dir, "setup.log")}, nil); err != nil {
-				x.abandon(ctx, run, "setup_failed")
+			if err := x.setup(ctx, host, a, run, repo.Setup); err != nil {
 				return nil, err
 			}
 		}
@@ -206,7 +212,7 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 		if a.WorkspaceState != "held" {
 			return fault.New("workspace_unavailable", "%s attempt %d workspace is %s", t.Ref, a.N, a.WorkspaceState).WithNext("task", "retry", t.Ref)
 		}
-		run, token, err = coord.BeginRun(tx, caller, t, purpose, runDir(t))
+		run, token, err = coord.BeginLaunch(tx, caller, t, purpose, runDir(t))
 		return err
 	})
 	if err != nil {
@@ -219,8 +225,7 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 			if fault.As(err).Kind == "workspace_mismatch" {
 				x.write(ctx, func(tx *store.Tx) error { return coord.SetWorkspaceState(tx, "system", a, "unknown", "") })
 			}
-			x.abandon(ctx, run, fault.As(err).Kind)
-			return nil, err
+			return nil, errors.Join(err, x.revokeLaunch(ctx, run, fault.As(err).Kind))
 		}
 	}
 	return x.launch(ctx, host, t, a, run, token)
@@ -228,8 +233,11 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 
 func (x *Executor) launch(ctx context.Context, host Host, t *coord.Task, a *coord.Attempt, run *coord.Run, token string) (*Started, error) {
 	fail := func(err error) (*Started, error) {
-		x.abandon(ctx, run, "start_failed")
+		err = errors.Join(err, x.revokeLaunch(ctx, run, "start_failed"))
 		return nil, fault.New("start_failed", "%v", err).WithNext("task", "log", t.Ref)
+	}
+	if err := x.checkDispatch(ctx, run); err != nil {
+		return nil, err
 	}
 	_, info, err := x.HostInfo(ctx, a.Host)
 	if err != nil {
@@ -265,62 +273,31 @@ func (x *Executor) launch(ctx context.Context, host Host, t *coord.Task, a *coor
 	if len(command.Command) == 0 {
 		return fail(errors.New("harness provider returned no command"))
 	}
-	if command.Session != "" && command.Session != a.Session {
-		a.Session = command.Session
-		if err := x.write(ctx, func(tx *store.Tx) error {
-			_, err := tx.Exec(`UPDATE attempts SET session = ? WHERE task = ? AND n = ?`, a.Session, a.Task, a.N)
-			return err
-		}); err != nil {
-			return fail(err)
-		}
+	if err := x.checkDispatch(ctx, run); err != nil {
+		return nil, err
 	}
 	var launched LaunchResponse
 	err = host.Call(ctx, "launch", LaunchRequest{
 		RunDir: run.Dir, Brief: brief, Token: token, Title: label,
-		Spec: RunSpec{Command: command.Command, Env: command.Env, Workspace: a.Workspace, Harness: a.Harness, Interactive: interactive, Label: label},
+		Spec: RunSpec{RunID: run.ID, LaunchProtocol: coord.LaunchProtocol, Command: command.Command, Env: command.Env, Workspace: a.Workspace, Harness: a.Harness, Session: command.Session, Interactive: interactive, Label: label},
 	}, &launched)
 	if err != nil {
+		if fault.As(err).Kind == openFailed {
+			return fail(err)
+		}
 		return nil, fault.New("start_failed", "%v", err).WithNext("workspace", "reconcile")
 	}
-	err = x.write(ctx, func(tx *store.Tx) error {
-		if launched.Endpoint != "" {
-			if _, err := tx.Exec(`UPDATE runs SET endpoint = ? WHERE id = ?`, launched.Endpoint, run.ID); err != nil {
-				return err
-			}
+	if launched.Endpoint != "" {
+		if err := x.saveEndpoint(ctx, run.ID, launched.Endpoint); err != nil {
+			return nil, err
 		}
-		r, err := coord.LoadRun(tx, run.ID)
-		if err != nil {
-			return err
-		}
-		run = r
-		if r.Liveness == "starting" && launched.PID != 0 {
-			return coord.MarkLive(tx, r, launched.PID, launched.Start, "", a.Harness, a.Model)
-		}
-		return nil
-	})
+	}
+	run, err = coord.LoadRun(x.DB, run.ID)
 	if err != nil {
 		return nil, err
 	}
 	t, err = coord.Load(x.DB, t.ID)
 	return &Started{Task: t, Attempt: a, Run: run}, err
-}
-
-// abandon ends a run that never got a live process and holds its task.
-func (x *Executor) abandon(ctx context.Context, run *coord.Run, reason string) {
-	x.write(ctx, func(tx *store.Tx) error {
-		if _, err := tx.Exec(`UPDATE runs SET stop_reason = ? WHERE id = ?`, reason, run.ID); err != nil {
-			return err
-		}
-		run.StopReason = reason
-		if err := coord.RecordExit(tx, run, -1, ""); err != nil {
-			return err
-		}
-		t, err := coord.Load(tx, run.Task)
-		if err != nil {
-			return err
-		}
-		return coord.Hold(tx, t, reason)
-	})
 }
 
 func (x *Executor) brief(ctx context.Context, shephrd string, t *coord.Task, a *coord.Attempt, run *coord.Run) (string, error) {
@@ -409,6 +386,9 @@ func (x *Executor) Exited(ctx context.Context, runID int64, status int, session 
 func (x *Executor) Probe(ctx context.Context, r *coord.Run) (string, error) {
 	if r.Liveness == "exited" {
 		return "exited", nil
+	}
+	if r.LaunchState != "" {
+		return x.probeLaunch(ctx, r)
 	}
 	observed := "unknown"
 	holdReason := ""
@@ -571,6 +551,9 @@ func (x *Executor) stoppedSession(ctx context.Context, r *coord.Run) string {
 	if host.Call(ctx, "exit_record", RunDirRequest{RunDir: r.Dir}, &exit) != nil {
 		return ""
 	}
+	if r.LaunchState != "" && !exit.Matches(r) {
+		return ""
+	}
 	return exit.Record.Session
 }
 
@@ -583,12 +566,36 @@ func (x *Executor) Stop(ctx context.Context, t *coord.Task, reason string) (*coo
 	}
 	if r != nil && r.Liveness != "exited" {
 		if err := x.write(ctx, func(tx *store.Tx) error {
-			_, err := tx.Exec(`UPDATE runs SET stop_reason = ? WHERE id = ?`, reason, r.ID)
+			current, err := coord.CurrentRun(tx, t)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.ID != r.ID {
+				return fault.New("stale_run", "%s changed runs while stopping", t.Ref)
+			}
+			r = current
+			if r.Liveness == "exited" {
+				return nil
+			}
+			if r.LaunchState == "pending" {
+				fresh, err := coord.Load(tx, t.ID)
+				if err != nil {
+					return err
+				}
+				_, err = coord.RevokeLaunch(tx, fresh, r, reason)
+				return err
+			}
+			r.StopReason = reason
+			_, err = tx.Exec(`UPDATE runs SET stop_reason = ? WHERE id = ?`, reason, r.ID)
 			return err
 		}); err != nil {
 			return nil, err
 		}
-		r.StopReason = reason
+		if r.Liveness == "exited" && r.LaunchState == "revoked" {
+			return r, nil
+		}
+	}
+	if r != nil && r.Liveness != "exited" {
 		if !x.stopGroup(ctx, r) {
 			err := x.write(ctx, func(tx *store.Tx) error {
 				t, err := coord.Load(tx, t.ID)
@@ -639,7 +646,7 @@ func (x *Executor) Abandon(ctx context.Context, t *coord.Task) (*coord.Run, erro
 	if err != nil {
 		return nil, err
 	}
-	if r == nil || t.State != "held" || r.Liveness != "unknown" || r.PID != 0 {
+	if r == nil || r.LaunchState != "" || t.State != "held" || r.Liveness != "unknown" || r.PID != 0 {
 		return r, fault.New("abandon_unconfirmed", "%s has no held PID-less unknown presentation run to abandon", t.Ref).WithNext("task", "show", t.Ref)
 	}
 	attempt, err := coord.LoadAttempt(x.DB, t.ID, t.Attempt)

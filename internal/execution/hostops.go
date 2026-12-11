@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"shephrd/internal/coord"
 	"shephrd/internal/fault"
 	"shephrd/internal/gitcmd"
 	"shephrd/internal/plugin"
@@ -50,10 +51,11 @@ type (
 		Truncated bool   `json:"truncated"`
 	}
 	ExitResponse struct {
-		Record   ExitRecord `json:"record"`
-		Found    bool       `json:"found"`
-		Present  bool       `json:"present"`
-		Endpoint string     `json:"endpoint,omitempty"`
+		Record   ExitRecord     `json:"record"`
+		Found    bool           `json:"found"`
+		Present  bool           `json:"present"`
+		Endpoint string         `json:"endpoint,omitempty"`
+		Launch   *LaunchReceipt `json:"launch,omitempty"`
 	}
 	StopRequest struct {
 		PGID  int    `json:"pgid"`
@@ -147,7 +149,7 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 				}
 			}
 		}
-		return HostInfo{Host: env.Host, Version: version.String(), Protocol: version.Protocol, DataDir: env.DataDir,
+		return HostInfo{Host: env.Host, Version: version.String(), Protocol: version.Protocol, LaunchProtocol: coord.LaunchProtocol, DataDir: env.DataDir,
 			Harnesses: harnesses, Presentations: presentations, Presentation: env.Presentation, Shephrd: env.CLIPath}, nil
 	case "harness":
 		req, err := decode[HarnessCall](body)
@@ -187,26 +189,11 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 		}
 		return struct{}{}, SetReadOnly(req.Path, req.ReadOnly)
 	case "launch":
-		if err := env.installedCLI(); err != nil {
-			return nil, err
-		}
 		req, err := decode[LaunchRequest](body)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(req.RunDir, 0o700); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(BriefPath(req.RunDir), []byte(req.Brief), 0o600); err != nil {
-			return nil, err
-		}
-		req.Spec.Shephrd, req.Spec.Config, req.Spec.Path, req.Spec.Home, req.Spec.Account = env.CLIPath, env.Config, env.Path, env.Home, env.Account
-		if env.Presentation == "" || env.Presentation == "headless" {
-			id, err := Launch(req.RunDir, env.Self, req.Spec, req.Token)
-			return LaunchResponse{PID: id.PID, Start: id.Start}, err
-		}
-		endpoint, err := present(ctx, env, req)
-		return LaunchResponse{Endpoint: endpoint}, err
+		return launchOnHost(ctx, env, req)
 	case "presentation":
 		req, err := decode[PresentationRequest](body)
 		if err != nil {
@@ -260,7 +247,14 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		return ExitResponse{Record: record, Found: found, Present: presentErr == nil, Endpoint: string(endpoint)}, nil
+		response := ExitResponse{Record: record, Found: found, Present: presentErr == nil, Endpoint: string(endpoint)}
+		if body, err := os.ReadFile(launchPath(req.RunDir)); err == nil {
+			var launch LaunchReceipt
+			if json.Unmarshal(body, &launch) == nil {
+				response.Launch = &launch
+			}
+		}
+		return response, nil
 	case "read_log":
 		req, err := decode[RunDirRequest](body)
 		if err != nil {
