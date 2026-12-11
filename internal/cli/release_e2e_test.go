@@ -360,6 +360,23 @@ func TestReleaseRetainsChangedReport(t *testing.T) {
 	}
 }
 
+func TestReleaseRetainsReportWhenWorktreeLinkDisagrees(t *testing.T) {
+	env, repo := withHarness(t)
+	env.OK("task", "create", "--repo", "api", "--objective", "Research", "--deliverable", "report")
+	workspace := env.OK("task", "start", "t_1")["attempt"].(map[string]any)["workspace"].(string)
+	env.WaitState("t_1", "done")
+	other := filepath.Join(t.TempDir(), "other")
+	testkit.Git(t, repo, "worktree", "add", "--force", other, "shephrd/t_1/1")
+	writeReleaseFile(t, workspace, ".git", mustRead(t, filepath.Join(other, ".git")))
+	out := env.OK("task", "accept", "t_1")
+	if !slices.Equal(toStrings(out["retained"]), []string{workspace}) || !slices.Equal(releaseReasons(env), []string{"workspace_mismatch"}) {
+		t.Errorf("mismatched worktree not retained with an identity reason: %v", out)
+	}
+	if body := mustRead(t, filepath.Join(workspace, "report.md")); body != "# Findings\n" {
+		t.Fatalf("report changed: %q", body)
+	}
+}
+
 func (f *forgeEnv) startSquashForRelease(t *testing.T) string {
 	t.Helper()
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")

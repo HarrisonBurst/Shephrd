@@ -166,7 +166,33 @@ func inspectWorkspace(req RemoveRequest) (bool, error) {
 	if !req.Force && !objectID.MatchString(req.Base) {
 		return mismatch("attempt base is unknown")
 	}
-	return true, VerifyWorkspace(req.Repo, req.Path, req.Branch, req.Base)
+	if err := VerifyWorkspace(req.Repo, req.Path, req.Branch, req.Base); err != nil {
+		return false, err
+	}
+	gitFile := filepath.Join(req.Path, ".git")
+	if info, err := os.Lstat(gitFile); err != nil || !info.Mode().IsRegular() {
+		return mismatch("workspace does not have a regular Git link file")
+	}
+	gitDir, err := gitcmd.Run(req.Path, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return mismatch("workspace Git directory cannot be verified")
+	}
+	backlink := filepath.Join(gitDir, "gitdir")
+	if info, err := os.Lstat(backlink); err != nil || !info.Mode().IsRegular() {
+		return mismatch("workspace Git backlink cannot be verified")
+	}
+	body, err := os.ReadFile(backlink)
+	if err != nil {
+		return mismatch("workspace Git backlink cannot be read")
+	}
+	linked := strings.TrimRight(string(body), "\r\n")
+	if linked != "" && !filepath.IsAbs(linked) {
+		linked = filepath.Join(gitDir, linked)
+	}
+	if linked != gitFile {
+		return mismatch("workspace Git metadata points to a different path")
+	}
+	return true, nil
 }
 
 func checkReleaseHead(req RemoveRequest) error {
