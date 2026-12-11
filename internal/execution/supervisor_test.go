@@ -2,9 +2,13 @@ package execution
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -64,5 +68,57 @@ func TestTurnStatusRetriesTransientError(t *testing.T) {
 	calls, err := strconv.Atoi(string(body))
 	if err != nil || calls != 2 {
 		t.Fatalf("turn calls: %q, %v", body, err)
+	}
+}
+
+// A terminal that starts its shell under login leaves the supervisor in a
+// process group of its own that is not the terminal's foreground group.
+func TestInteractiveSupervisorTakesTerminalForeground(t *testing.T) {
+	if dir := os.Getenv("SHEPHRD_TEST_SUPERVISE"); dir != "" {
+		os.Exit(Supervise(dir))
+	}
+	dir := t.TempDir()
+	shephrd := filepath.Join(dir, "shephrd")
+	if err := os.WriteFile(shephrd, []byte("#!/bin/sh\nprintf '{\"ended\":true}\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	groups := filepath.Join(dir, "groups")
+	spec := RunSpec{Shephrd: shephrd, Path: os.Getenv("PATH"), Home: dir, Config: filepath.Join(dir, "config"), Command: []string{"sh", "-c", "ps -o pgid= -o tpgid= -p $$ > " + groups}, Workspace: dir, Interactive: true}
+	body, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	name, err := ptySlave(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", `"$0" -test.run='^TestInteractiveSupervisorTakesTerminalForeground$'; true`, os.Args[0])
+	cmd.Env = append(os.Environ(), "SHEPHRD_TEST_SUPERVISE="+dir, "SHEPHRD_RUN_TOKEN=token")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	go io.Copy(io.Discard, master)
+	err = cmd.Run()
+	slave.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := strings.Fields(string(out)); len(ids) != 2 || ids[0] != ids[1] {
+		t.Fatalf("harness process group and terminal foreground group: %q", out)
 	}
 }
