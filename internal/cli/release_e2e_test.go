@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"shephrd/internal/testkit"
@@ -166,6 +167,48 @@ func TestReleaseRetainsUncertainLifecycleAndForeignWorktree(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReleaseRetainsRevokedLaunchDuringSetup(t *testing.T) {
+	env := initialized(t)
+	env.InstallHarnesses()
+	env.AppendConfig("[defaults]\nharness = \"codex\"")
+	gate := t.TempDir()
+	entered := filepath.Join(gate, "entered")
+	proceed := filepath.Join(gate, "proceed")
+	script := `pwd > "` + entered + `"; i=0; while [ ! -f "` + proceed + `" ] && [ "$i" -lt 400 ]; do sleep .025; i=$((i+1)); done`
+	env.OK("repo", "add", testkit.GitRepo(t, "api"), "--setup", script)
+	env.OK("task", "create", "--repo", "api", "--objective", "Work")
+	started := make(chan testkit.Result, 1)
+	go func() { started <- env.Run("", "task", "start", "t_1") }()
+	defer func() { _ = os.WriteFile(proceed, nil, 0o600) }()
+	var workspace string
+	env.Eventually("setup to enter the workspace", func() bool {
+		body, err := os.ReadFile(entered)
+		workspace = strings.TrimSpace(string(body))
+		return err == nil && len(body) > 0 && body[len(body)-1] == '\n'
+	})
+	env.OK("task", "stop", "t_1")
+	checkRevoked(t, env)
+	for _, args := range [][]string{{"task", "discard", "t_1", "--attempt", "1"}, {"task", "discard", "t_1"}} {
+		out := env.OK(args...)
+		if len(toStrings(out["released"])) != 0 || !slices.Equal(toStrings(out["retained"]), []string{workspace}) {
+			t.Fatalf("discard removed a workspace while setup was still active: %v", out)
+		}
+	}
+	env.OK("workspace", "reconcile")
+	if _, err := os.Lstat(workspace); err != nil {
+		t.Fatalf("reconcile removed a workspace while setup was still active: %v", err)
+	}
+	if got := releaseReasons(env); !slices.Equal(got, []string{"workspace_uncertain"}) {
+		t.Fatalf("setup retention reason: %v", got)
+	}
+	fixtureFile(t, proceed, "", 0o600)
+	(<-started).Refusal(t, "stale_run")
+	env.OK("workspace", "reconcile")
+	if _, err := os.Lstat(workspace); !os.IsNotExist(err) {
+		t.Fatalf("clean workspace not released after setup was confirmed: %v", err)
 	}
 }
 

@@ -56,6 +56,8 @@ stateDiagram-v2
     allocating --> unknown: partial or mismatched
     held --> released: exact removal or absence confirmed
     held --> held: release guard cannot prove removal safe
+    held --> unknown: identity no longer provable
+    unknown --> held: repository setup completion confirmed
     held --> releasing: explicit discard of an open task's attempt reserved
     releasing --> released: exact removal or absence confirmed
 ```
