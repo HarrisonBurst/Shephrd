@@ -38,9 +38,9 @@ type RunSpec struct {
 	Home           string            `json:"home"`
 	Account        []string          `json:"account,omitempty"`
 	// Interactive runs the harness's own UI on the supervisor's terminal.
-	Interactive bool   `json:"interactive,omitempty"`
-	PiWorker    bool   `json:"pi_worker,omitempty"`
-	Label       string `json:"label,omitempty"`
+	Interactive         bool   `json:"interactive,omitempty"`
+	ObservePiSettlement bool   `json:"pi_worker,omitempty"` // Keep the original wire key for existing run specs.
+	Label               string `json:"label,omitempty"`
 }
 
 // TurnGrace is how long an interactive harness may keep writing after its
@@ -167,7 +167,7 @@ func Supervise(runDir string) int {
 		fmt.Printf("\033]0;%s\007", spec.Label)
 	}
 	var settledReader, settledWriter *os.File
-	if !legacy && spec.Interactive && spec.PiWorker {
+	if !legacy && spec.Interactive && spec.ObservePiSettlement {
 		settledReader, settledWriter, err = observePiSettlement(runDir, cmd)
 		if err != nil {
 			fmt.Fprintln(log, "shephrd: Pi settlement unavailable:", err)

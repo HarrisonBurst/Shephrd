@@ -52,11 +52,11 @@ func renderBrief(in briefInput) string {
 	fmt.Fprintf(&b, "You are %s on task %s %s. Report with `shephrd report`; your identity comes from your environment.\n\n", role, t.Ref, where)
 	fmt.Fprintf(&b, "Run Shephrd as `%s`. Another `shephrd` on your PATH may be a different install that does not know this task. Any Shephrd skill installed in your harness is for the main driver, not for you: follow this brief.\n\n", in.shephrd)
 	if in.nudge != "" {
-		fmt.Fprintf(&b, "**Your previous run ended without reporting (%s).** Finish the turn now: report a result, question or blocker", in.nudge)
 		if t.Role == "driver" {
-			b.WriteString(", then a closing checkpoint note")
+			fmt.Fprintf(&b, "**Your previous turn lacked a closing checkpoint (%s).** Review current requests and events. Do not repeat completed work or answers already reported. Report any new outcomes, then close with `shephrd report note -` unless a blocker ends the turn. If already answered or waiting, a checkpoint alone is enough.\n\n", in.nudge)
+		} else {
+			fmt.Fprintf(&b, "**Your previous run ended without reporting (%s).** Finish the turn now: report a result, question or blocker with `shephrd report`.\n\n", in.nudge)
 		}
-		b.WriteString(" with `shephrd report`.\n\n")
 	}
 	b.WriteString("## Task\n\n")
 	fmt.Fprintf(&b, "**Title:** %s\n\n**Objective:**\n\n%s\n\n", t.Title, t.Objective)

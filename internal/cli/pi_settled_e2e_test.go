@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,10 +39,7 @@ func TestPiWorkerSettledWithOwnerMessage(t *testing.T) {
 	if first["cwd"] != second["cwd"] || !strings.Contains(second["brief"].(string), message) || strings.Count(second["brief"].(string), message) != 1 || len(callsFor(env, "t_1", 2)) != 0 {
 		t.Fatalf("unexpected continuation: %v", second["brief"])
 	}
-	firstArgs, secondArgs := toStrings(first["args"]), toStrings(second["args"])
-	if i, j := slices.Index(firstArgs, "--session-id"), slices.Index(secondArgs, "--session-id"); i < 0 || j < 0 || firstArgs[i+1] != secondArgs[j+1] {
-		t.Fatalf("session not reused: %v, %v", firstArgs, secondArgs)
-	}
+	checkPiSessionReused(t, first, second)
 	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["purpose"] != "continue" {
 		t.Fatalf("owner wake did not use a continuation: %v", run)
 	}
@@ -50,6 +48,95 @@ func TestPiWorkerSettledWithOwnerMessage(t *testing.T) {
 	}
 	if !strings.Contains(second["brief"].(string), "ended without reporting") {
 		t.Fatal("owner continuation lacked the missing-report reminder")
+	}
+}
+
+func checkPiSessionReused(t *testing.T, first, second map[string]any) {
+	t.Helper()
+	firstArgs, secondArgs := toStrings(first["args"]), toStrings(second["args"])
+	if i, j := slices.Index(firstArgs, "--session-id"), slices.Index(secondArgs, "--session-id"); i < 0 || j < 0 || firstArgs[i+1] != secondArgs[j+1] {
+		t.Fatalf("session not reused: %v, %v", firstArgs, secondArgs)
+	}
+}
+
+func TestPiDriverSettledWithQueuedRequests(t *testing.T) {
+	env := withHerdr(t)
+	env.AppendConfig("[timeouts]\nsettle = \"500ms\"")
+	settled := action{"pi_event": "agent_settled"}
+	env.Script(map[string][][]action{"t_1": {
+		{{"pi_event": "agent_end"}, {"wait": "first"}, settled},
+		{{"wait": "second"}, settled},
+		{{"report": []string{"note", "Waiting for children"}}, settled},
+	}})
+	env.OK("task", "create", "--role", "driver", "--repo", "api", "--harness", "pi", "--objective", "Review")
+	env.OK("task", "start", "t_1")
+	env.StartDaemon()
+	release := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(env.Home, ".fakeharness", name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.Eventually("intermediate Pi event", func() bool {
+		return slices.ContainsFunc(env.Calls(), func(call map[string]any) bool { return call["pi_event"] == "agent_end" })
+	})
+	env.OK("task", "send", "t_1", "Review the update")
+	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["generation"] != float64(1) || run["liveness"] != "live" {
+		t.Fatalf("interrupted active turn: %v", run)
+	}
+	release("first")
+	env.Eventually("queued driver continuation", func() bool { return len(callsFor(env, "t_1", 1)) == 1 })
+	first, second := callsFor(env, "t_1", 0)[0], callsFor(env, "t_1", 1)[0]
+	brief := second["brief"].(string)
+	if first["cwd"] != second["cwd"] || !strings.Contains(brief, "Review the update") || !strings.Contains(brief, "checkpoint alone") {
+		t.Fatalf("unexpected continuation: %v", second["brief"])
+	}
+	checkPiSessionReused(t, first, second)
+	env.OK("task", "send", "t_1", "Keep this pending")
+	release("second")
+	if task := waitStateFromDaemon(t, env, "t_1", "held"); task["reason"] != "no_report" {
+		t.Fatalf("unexpected hold: %v", task)
+	}
+	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["purpose"] != "continue" || run["attempt"] != float64(1) || run["generation"] != float64(2) || run["pi_settled"] != true || run["turn_reported"] != false {
+		t.Fatalf("expected one unreported continuation: %v", run)
+	}
+	env.OK("task", "resume", "t_1")
+	waitStateFromDaemon(t, env, "t_1", "running")
+	if calls := callsFor(env, "t_1", 2); len(calls) != 1 || !strings.Contains(calls[0]["brief"].(string), "Keep this pending") {
+		t.Fatalf("pending request missing on explicit resume: %v", calls)
+	}
+	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["purpose"] != "resume" || run["turn_reported"] != true {
+		t.Fatalf("expected checkpoint on explicit resume: %v", run)
+	}
+	if requests := env.OK("task", "show", "t_1")["requests"].([]any); len(requests) != 3 {
+		t.Fatalf("unexpected requests: %v", requests)
+	}
+}
+
+func TestPiDriverSettledNeedsOnlyCheckpointAfterAnswer(t *testing.T) {
+	env := withHerdr(t)
+	settled := action{"pi_event": "agent_settled"}
+	env.Script(map[string][][]action{"t_1": {
+		{{"report": []string{"result", "Reviewed"}}, settled},
+		{{"report": []string{"note", "All answered"}}, settled},
+	}})
+	env.OK("task", "create", "--role", "driver", "--repo", "api", "--harness", "pi", "--objective", "Review")
+	env.OK("task", "start", "t_1")
+	env.StartDaemon()
+	waitStateFromDaemon(t, env, "t_1", "running")
+	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["pi_settled"] != true || run["turn_reported"] != false || run["generation"] != float64(1) {
+		t.Fatalf("answer alone closed the turn: %v", run)
+	}
+	request := func() map[string]any { return env.OK("task", "show", "t_1")["requests"].([]any)[0].(map[string]any) }
+	answer := request()["result"]
+	agePiExit(t, env)
+	waitStateFromDaemon(t, env, "t_1", "done")
+	if run := env.OK("task", "log", "t_1")["run"].(map[string]any); run["purpose"] != "nudge" || run["generation"] != float64(2) || run["turn_reported"] != true || answer == nil || request()["result"] != answer {
+		t.Fatalf("checkpoint did not preserve the answer: %v", run)
+	}
+	brief := callsFor(env, "t_1", 1)[0]["brief"].(string)
+	if !strings.Contains(brief, "Do not repeat") || !strings.Contains(brief, "checkpoint alone") {
+		t.Fatalf("unsafe recovery reminder: %s", brief)
 	}
 }
 
