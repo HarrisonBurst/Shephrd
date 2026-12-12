@@ -247,7 +247,7 @@ func runSetup(env HostEnv, req setupRequest) (setupReceipt, error) {
 		owner.Phase = setupUnconfirmed
 		deadline := time.Now().Add(3 * time.Second)
 		for {
-			if proc.GroupAbsent(owner.Group.PID) {
+			if !proc.GroupAlive(owner.Group.PID) {
 				owner.Phase = setupCancelled
 				break
 			}
