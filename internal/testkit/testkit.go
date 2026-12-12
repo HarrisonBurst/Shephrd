@@ -295,6 +295,26 @@ func (e *Env) SSHDropOperation(target, op string) {
 	}
 }
 
+func (e *Env) SSHPauseOperation(target, phase, op string) (wait, release func()) {
+	e.t.Helper()
+	dir := filepath.Join(e.Home, ".fakessh", "pause")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	path := filepath.Join(dir, target+"-"+phase+"-"+op)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	release = func() { _ = os.Remove(path) }
+	e.t.Cleanup(release)
+	return func() {
+		e.Eventually("SSH pause "+phase+" "+op, func() bool {
+			_, err := os.Stat(path + ".entered")
+			return err == nil
+		})
+	}, release
+}
+
 // InstallHarnesses puts the fake harness on PATH as claude, codex and pi.
 func (e *Env) InstallHarnesses() {
 	e.t.Helper()

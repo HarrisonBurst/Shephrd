@@ -186,13 +186,16 @@ func (x *Executor) Start(ctx context.Context, caller string, taskID int64, purpo
 				return err
 			}
 			run, token, err = coord.BeginLaunch(tx, caller, t, purpose, runDir(t))
+			if err == nil && repo.Setup != "" {
+				_, err = tx.Emit(setupReservedEvent, "system", t.ID, a.N, run.ID, nil)
+			}
 			return err
 		})
 		if err != nil {
 			return nil, err
 		}
 		if repo.Setup != "" {
-			if err := x.setup(ctx, host, a, run, repo.Setup); err != nil {
+			if err := x.setup(ctx, host, a, run, token, repo.Setup); err != nil {
 				return nil, err
 			}
 		}
@@ -564,7 +567,9 @@ func (x *Executor) Stop(ctx context.Context, t *coord.Task, reason string) (*coo
 	if err != nil {
 		return nil, err
 	}
-	if r != nil && r.Liveness != "exited" {
+	if r != nil && (r.Liveness != "exited" || r.LaunchState == "revoked") {
+		var setup setupScope
+		var stopSetup, legacySetup bool
 		if err := x.write(ctx, func(tx *store.Tx) error {
 			current, err := coord.CurrentRun(tx, t)
 			if err != nil {
@@ -574,16 +579,27 @@ func (x *Executor) Stop(ctx context.Context, t *coord.Task, reason string) (*coo
 				return fault.New("stale_run", "%s changed runs while stopping", t.Ref)
 			}
 			r = current
-			if r.Liveness == "exited" {
-				return nil
-			}
-			if r.LaunchState == "pending" {
+			if r.LaunchState == "pending" || r.LaunchState == "revoked" {
 				fresh, err := coord.Load(tx, t.ID)
 				if err != nil {
 					return err
 				}
+				a, err := coord.LoadAttempt(tx, r.Task, r.Attempt)
+				if err != nil {
+					return err
+				}
+				if a.WorkspaceState == "unknown" && (r.Purpose == "start" || r.Purpose == "retry") {
+					scope, reserved, dispatched, err := setupReservation(tx, r, a)
+					if err != nil {
+						return err
+					}
+					setup, stopSetup, legacySetup = scope, dispatched, !reserved
+				}
 				_, err = coord.RevokeLaunch(tx, fresh, r, reason)
 				return err
+			}
+			if r.Liveness == "exited" {
+				return nil
 			}
 			r.StopReason = reason
 			_, err = tx.Exec(`UPDATE runs SET stop_reason = ? WHERE id = ?`, reason, r.ID)
@@ -592,6 +608,12 @@ func (x *Executor) Stop(ctx context.Context, t *coord.Task, reason string) (*coo
 			return nil, err
 		}
 		if r.Liveness == "exited" && r.LaunchState == "revoked" {
+			if legacySetup {
+				return r, stopSetupUnconfirmed(t, r)
+			}
+			if stopSetup {
+				return r, x.stopSetup(ctx, t, r, setup)
+			}
 			return r, nil
 		}
 	}

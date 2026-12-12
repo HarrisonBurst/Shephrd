@@ -2,8 +2,6 @@ package execution
 
 import (
 	"context"
-	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,27 +10,6 @@ import (
 	"shephrd/internal/proc"
 	"shephrd/internal/store"
 )
-
-func (x *Executor) setup(ctx context.Context, host Host, a *coord.Attempt, r *coord.Run, command string) error {
-	setupErr := host.Call(ctx, "setup", SetupRequest{Path: a.Workspace, Command: command, Log: filepath.Join(r.Dir, "setup.log")}, nil)
-	err := x.write(ctx, func(tx *store.Tx) error {
-		if setupErr == nil || fault.As(setupErr).Kind == "setup_failed" {
-			if err := coord.SetWorkspaceState(tx, "system", a, "held", ""); err != nil {
-				return err
-			}
-		}
-		if setupErr == nil {
-			return nil
-		}
-		t, err := coord.Load(tx, r.Task)
-		if err != nil {
-			return err
-		}
-		_, err = coord.RevokeLaunch(tx, t, r, "setup_failed")
-		return err
-	})
-	return errors.Join(setupErr, err)
-}
 
 func (x *Executor) checkDispatch(ctx context.Context, r *coord.Run) error {
 	fresh, err := coord.LoadRun(x.DB, r.ID)
