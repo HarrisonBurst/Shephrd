@@ -179,7 +179,7 @@ func mergeCommit(repo, tip, commit, message, scratch string) (string, error) {
 // ProveAncestry checks that a commit is reachable from the default branch,
 // on origin when there is a remote. It never changes history.
 func ProveAncestry(repo, branch, commit string) (bool, error) {
-	tip, err := branchTip(repo, branch)
+	tip, err := proofTip(repo, branch)
 	if err != nil {
 		return false, err
 	}

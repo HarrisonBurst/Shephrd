@@ -65,6 +65,13 @@ func (s *Service) Accept(ctx context.Context, c coord.Caller, t *coord.Task, opt
 		return nil, fault.New("usage", "PR publication controls require a code task in pull_request landing mode")
 	}
 	out := &Delivered{Artifact: art, Released: []string{}, Retained: []string{}}
+	if art.Kind == "code" {
+		if seq, _, err := registered(s.DB, t.ID, 0); err != nil {
+			return nil, err
+		} else if seq != 0 {
+			return nil, fault.New("landing_failed", "an external PR is registered; use task verify after merge").WithNext("task", "verify", t.Ref)
+		}
+	}
 	if art.Kind != "code" {
 		err := s.DB.Write(ctx, func(tx *store.Tx) error {
 			t, err := coord.Load(tx, t.ID)
@@ -136,7 +143,7 @@ func recordLanding(tx *store.Tx, c coord.Caller, t *coord.Task, art *Artifact, m
 }
 
 func (s *Service) close(tx *store.Tx, c coord.Caller, t *coord.Task, art *Artifact, proof, source string, wake bool) error {
-	if t.State != "done" || t.ArtifactID != art.ID || art.TaskID != t.ID {
+	if t.State != "done" || t.ArtifactID != art.ID || art.TaskID != t.ID || t.Attempt != art.Attempt {
 		return fault.New("stale_result", "%s no longer has the result that was checked", t.Ref)
 	}
 	if _, err := tx.Emit("task.published", c.String(), t.ID, 0, 0, map[string]any{"task": t.Ref, "artifact": art.Ref, "branch": art.Branch}); err != nil {
@@ -171,6 +178,14 @@ func (s *Service) Verify(ctx context.Context, c coord.Caller, t *coord.Task) (*D
 	if err != nil {
 		return nil, err
 	}
+	seq, r, err := registered(s.DB, t.ID, t.Attempt)
+	if err != nil {
+		return nil, err
+	}
+	landing := s.Cfg.Repos[t.Repo].Landing
+	if seq != 0 {
+		return s.verifyRegistered(ctx, c, t, art, landing, seq, r)
+	}
 	repo, branch, host, err := s.repo(t)
 	if err != nil {
 		return nil, err
@@ -182,7 +197,6 @@ func (s *Service) Verify(ctx context.Context, c coord.Caller, t *coord.Task) (*D
 		return nil, err
 	}
 	if !proof.Proven {
-		landing := s.Cfg.Repos[t.Repo].Landing
 		ref, url, err := pullRequest(s.DB, t.ID, art.ID)
 		if err != nil {
 			return nil, err
@@ -195,6 +209,9 @@ func (s *Service) Verify(ctx context.Context, c coord.Caller, t *coord.Task) (*D
 	err = s.DB.Write(ctx, func(tx *store.Tx) error {
 		t, err := coord.Load(tx, t.ID)
 		if err != nil {
+			return err
+		}
+		if err := requireUnregistered(tx, t.ID, art.Attempt); err != nil {
 			return err
 		}
 		return s.close(tx, c, t, art, "ancestry", "git", !coord.Owns(c, t))

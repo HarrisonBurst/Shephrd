@@ -29,6 +29,7 @@ type ForgeRequest struct {
 	BodyExplicit  bool      `json:"body_explicit,omitempty"`
 	Draft         bool      `json:"draft,omitempty"`
 	DraftExplicit bool      `json:"draft_explicit,omitempty"`
+	Historical    bool      `json:"historical,omitempty"`
 	URL           string    `json:"url,omitempty"`
 	Task          string    `json:"task"`
 }
@@ -47,6 +48,10 @@ type ForgeResponse struct {
 	MergeCommit string `json:"merge_commit,omitempty"`
 	Head        string `json:"head,omitempty"`
 	Target      string `json:"target,omitempty"`
+	RepoID      string `json:"repo_id,omitempty"`
+	ReviewID    string `json:"review_id,omitempty"`
+	ReviewedAt  string `json:"reviewed_at,omitempty"`
+	MergedAt    string `json:"merged_at,omitempty"`
 }
 
 type PullRequest struct {
@@ -330,7 +335,7 @@ func remoteFingerprint(remote string) string {
 func checkFirstPublication(q coord.Querier, t *coord.Task, art *Artifact) error {
 	var seen bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM landings WHERE task = ? AND mode = 'pull_request' AND (outcome != 'failed' OR pull_request != ''))
-		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND name = 'pull_request.creation_unverified')
+		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND name IN ('pull_request.creation_unverified', 'pull_request.registered'))
 		OR EXISTS(SELECT 1 FROM events WHERE task = ? AND attempt = ? AND name = 'pull_request.publication_started')`,
 		t.ID, t.ID, t.ID, art.Attempt).Scan(&seen)
 	if err != nil {
@@ -429,6 +434,9 @@ func (s *Service) provePullRequest(ctx context.Context, c coord.Caller, t *coord
 	err = s.DB.Write(ctx, func(tx *store.Tx) error {
 		t, err := coord.Load(tx, t.ID)
 		if err != nil {
+			return err
+		}
+		if err := requireUnregistered(tx, t.ID, art.Attempt); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO landings (task, artifact, mode, outcome, pull_request, merge_commit, proof, proof_source, detail, time, sealed_base, sealed_commit, premerge_parent, expected_tree, carrier_tree)

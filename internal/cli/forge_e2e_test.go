@@ -66,7 +66,10 @@ path = "` + pkg + `"
 package = "firstparty"
 
 [plugins.github.options]
-merge_method = "` + method + `"`)
+merge_method = "` + method + `"
+
+[timeouts]
+settle = "1ns"`)
 	return f
 }
 

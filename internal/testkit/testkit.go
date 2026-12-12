@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -165,6 +166,11 @@ func (e *Env) StartDaemon() func() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	info, err := log.Stat()
+	if err != nil {
+		log.Close()
+		e.t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, e.Bin, "daemon")
 	cmd.Env = e.environ()
@@ -197,8 +203,8 @@ func (e *Env) StartDaemon() func() {
 		})
 	}
 	e.t.Cleanup(stop)
-	var ready, usedRepoList bool
-	var mainStatus, repoList Result
+	marker := fmt.Sprintf(" daemon ready pid=%d\n", cmd.Process.Pid)
+	var ready bool
 	e.t.Cleanup(func() {
 		if ready {
 			return
@@ -210,22 +216,18 @@ func (e *Env) StartDaemon() func() {
 		default:
 			e.t.Logf("daemon pid %d has no observed exit after %s", cmd.Process.Pid, elapsed)
 		}
-		e.t.Logf("daemon log:\n%s", e.DaemonLog())
-		e.t.Logf("last readiness poll main status: exit=%d stdout=%q stderr=%q", mainStatus.Code, mainStatus.Stdout, mainStatus.Stderr)
-		if usedRepoList {
-			e.t.Logf("last readiness poll repo list: exit=%d stdout=%q stderr=%q", repoList.Code, repoList.Stdout, repoList.Stderr)
-		}
+		e.t.Logf("expected startup log %q; daemon log:\n%s", strings.TrimSpace(marker), e.DaemonLog())
 	})
 	e.Eventually("the daemon to hold its lock", func() bool {
-		mainStatus = e.Run("", "main", "status")
-		usedRepoList = mainStatus.Code != 0
-		r := mainStatus
-		if usedRepoList {
-			repoList = e.Run("", "repo", "list")
-			r = repoList
+		body := e.DaemonLog()
+		select {
+		case <-done:
+			e.t.Fatal("daemon exited before startup was observed")
+			return false
+		default:
+			ready = info.Size() < int64(len(body)) && strings.Contains(body[info.Size():], marker)
+			return ready
 		}
-		ready = r.Code == 0 && !strings.Contains(r.Stdout, "daemon_not_running")
-		return ready
 	})
 	return stop
 }

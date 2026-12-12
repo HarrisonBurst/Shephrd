@@ -16,6 +16,8 @@ Parity holds by construction: there is one binary and one command tree, and a fo
 
 Put the home host where sessions run most and keep it always on. Sessions report constantly and the daemon wakes sub-drivers constantly, so that traffic stays local. If the home host sleeps, delegation pauses with it.
 
+The daemon logs its PID to stderr after it holds the exclusive home-host lock and opens its store. This startup diagnostic does not mean the first reconciliation pass has completed.
+
 ```mermaid
 flowchart LR
     MD[Main driver on laptop] --> CL1[shephrd client]
@@ -158,6 +160,7 @@ Each command's behavior is defined by the spec named in its row.
 | `surface submit --thread <id> <text|->` | Surface-only bounded input, with the envelope `--key` as a surface-scoped retry key | [Surface mailbox](#surface-mailbox-substrate) |
 | `surface replies --thread <id> [--after <id>]`, `surface ack --thread <id> <cursor>` | Surface-only output page and durable acknowledgement for that surface/thread | [Surface mailbox](#surface-mailbox-substrate) |
 | `main pending [--after <id>]`, `main reply <input-id> <text|->`, `main start`, `main status`, `main recover --evidence <text>` | Local operator mailbox recovery and explicit coordinator lifecycle | [Surface mailbox](#surface-mailbox-substrate) |
+| `task register-pr [task] <pr>` | Authenticate the current worker or named task owner and register an explicitly identified external PR or a subsequent pushed checkpoint. No publication or merge authority. | [Artifacts](artifacts.md#registering-an-external-pr) |
 | `task update-pr <task>` | Explicit owner-only fast-forward of the current code seal to the same Shephrd-created review PR, with a `land` grant. Does not merge. | [Artifacts](artifacts.md#updating-a-review-pr) |
 | `task accept` (`task deliver` compatibility alias), `task verify`, `task discard` | Accept or land a result, re-check landing proof, discard work | [Artifacts](artifacts.md) |
 | `grant`, `grant revoke` | Delegate or revoke `land` and `discard` authority | [Artifacts](artifacts.md) |
@@ -174,9 +177,9 @@ The surface mailbox adds five leaf commands to the original 44. Each role uses f
 
 | Role | Commands it normally uses |
 |---|---|
-| Worker | `report` |
-| Sub-driver | `task create`, `task show`, `task list`, `task send`, `task accept`, `task update-pr`, `report`, `artifact read` |
-| Main driver | `task create`, `task send`, `task show`, `task list`, `task accept`, `task update-pr`, `grant`, `inbox`, `inbox ack`, `artifact read` |
+| Worker | `report`, `task register-pr <pr>` for an already opened external PR |
+| Sub-driver | `task create`, `task show`, `task list`, `task send`, `task accept`, `task register-pr`, `task update-pr`, `task verify`, `report`, `artifact read` |
+| Main driver | `task create`, `task send`, `task show`, `task list`, `task accept`, `task register-pr`, `task update-pr`, `task verify`, `grant`, `inbox`, `inbox ack`, `artifact read` |
 
 ## Surface mailbox substrate
 
