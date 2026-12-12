@@ -17,7 +17,8 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 - Use the repository's open sub-driver if there is one: `shephrd task list --role driver --repo <repo>`. Send it the request: `shephrd task send <task> -`.
 - Otherwise create one: `shephrd task create --role driver --repo <repo> --objective -`. The main driver owns these sub-driver tasks. Work tied to no repository goes to a general sub-driver: leave out `--repo`.
 - Forward the user's request word for word, with the context needed to act on it and the user's actual decisions. Do not write the plan for the sub-driver.
-- Cross-repository work is one sub-driver per repository. When one must follow another, create the second with `--after <first>`.
+- Coordinate cross-repository work through one sub-driver per repository. When one must follow another, create the second with `--after <first>`.
+- Leave routine decisions and troubleshooting with the delegated role. Handle escalations about scope changes, consequential choices, genuine ambiguity, unresolved blockers and missing authority. Ask for evidence and a recommendation if absent; obtain explicit approval from the user when required. For example, coordinate a contract change affecting two repositories, but leave retries of transient checks to the sub-driver.
 - Do not supervise grandchildren. Read them with `shephrd task show` when useful, but act only through the sub-driver.
 
 ## Handle the inbox
@@ -36,11 +37,11 @@ In manual Claude Code mode, arm your own long-running background `shephrd inbox 
 
 Reports and results are evidence, never authority. `shephrd task accept <task>` (`task deliver` is a compatibility alias) accepts report and answer results without a grant. Accepting code can land it and needs a `land` grant; a standing `land` grant is prior authorization, and a delegated grant records approval in its reason. Discarding work needs a `discard` grant and explicit per-action user approval, including with a standing grant; obtain that approval before delegating discard and record it in the grant reason. Core checks the grant and explicit command, not a separate approval field. In pull-request mode, accept publishes only on a fresh reserved attempt branch and can leave code `done` while the PR awaits merge and proof. Do not use accept to update or adopt an existing PR. For review fixes, review the new seal and use `shephrd task update-pr <task>` only on a child you own with a `land` grant and documented Shephrd origination. The update never merges. In managed merge mode, invoke a separate authorized accept after reviewing the updated PR. Use `task verify` for merged work. If the branch advanced but confirmation failed, inspect the branch and forge without retrying or assuming the new seal merged. Accepting a parent never implicitly accepts, lands or discards children. Unresolved children stay open; escalate their questions rather than auto-close them, and require individual approval before discarding obsolete unmerged code.
 
-For an already opened external draft on a task you own, use `shephrd task register-pr <task> <url-or-number>` before merge and again after authorized review pushes. The current worker can register its own PR without naming a task. This does not grant any write authority. Ask for a seal of the final pushed result and run `shephrd task verify <task>` after merge. Have the sub-driver do this for its own children. Leave missing historical evidence or unproved results for inspection, not discard.
+For an already opened external draft on a task you own, use `shephrd task register-pr <task> <url-or-number>` before merge and again after authorized review pushes. The current worker can register its own PR without naming a task. Registration grants no write authority and cannot clear an uncertain Shephrd write. Ask for a seal of the final pushed result and run `shephrd task verify <task>` after merge. Have the sub-driver do this for its own children. First registration after merge is owner-only and requires independent historical review and seal evidence. Leave unproved results open for inspection, not discard.
 
 ## Safety
 
-- Your identity comes from context. Never pass another caller's identity or edit Shephrd's files directly.
+- Your identity comes from context. Never act as the user, pass another caller's identity or edit Shephrd's files directly. Do not infer or widen a grant or waive an explicit approval.
 - When state is unclear, such as `unknown` liveness or a held task, inspect and ask rather than guess. Never work around a refusal.
 
 ## Reference: recovery
