@@ -109,6 +109,14 @@ func TestBackfillDeletedExternalSquash(t *testing.T) {
 	f.refusedProof(t, "t_1", 1)
 	f.guardRemote(t)
 	f.Refused("not_proven", "task", "register-pr", "t_1", "1")
+	f.editPRs(t, func(p []map[string]any) []map[string]any {
+		p[0]["head_review"] = testkit.Git(t, ws, "rev-parse", "HEAD^")
+		return p
+	})
+	f.Refused("not_proven", "task", "register-pr", "t_1", "1")
+	if f.countEvents(t, "pull_request.registered") != 0 {
+		t.Fatal("missing or wrong-SHA review created a checkpoint")
+	}
 	f.editPRs(t, func(p []map[string]any) []map[string]any { p[0]["head_review"] = head; return p })
 	r := f.OK("task", "register-pr", "t_1", "1")
 	if r["review_id"] != "123" || r["prior_seal"] == nil || r["head"] != head || f.Task("t_1")["state"] != "done" {
@@ -116,6 +124,95 @@ func TestBackfillDeletedExternalSquash(t *testing.T) {
 	}
 	f.OK("task", "register-pr", "t_1", "1")
 	f.OK("task", "verify", "t_1")
+}
+
+func TestBackfillRequiresExactPremergeSealFromSameAttempt(t *testing.T) {
+	t.Parallel()
+	f := withGitHub(t, "external", "squash")
+	f.Script(map[string][][]action{"t_1": {
+		{{"work": "initial"}, {"report": []string{"result", "first seal"}}},
+		{{"report": []string{"result", "postmerge seal"}}},
+	}})
+	ws, old := f.startAcceptFixture(t)
+	fixtureFile(t, filepath.Join(ws, "reviewed"), "later work", 0o600)
+	testkit.Git(t, ws, "add", "reviewed")
+	testkit.Git(t, ws, "commit", "-qm", "unsealed change")
+	head := testkit.Git(t, ws, "rev-parse", "HEAD")
+	f.externalDraft(t, ws)
+	f.externalSquash(t)
+	testkit.Git(t, f.clone, "push", "-q", "origin", ":"+attemptRef)
+	f.editPRs(t, func(p []map[string]any) []map[string]any { p[0]["head_review"] = head; return p })
+	if got := f.resealReview(t, old); got != head {
+		t.Fatalf("postmerge seal = %s; want %s", got, head)
+	}
+	f.guardRemote(t)
+	checkMissingSeal := func() {
+		t.Helper()
+		result := f.Run("", "task", "register-pr", "t_1", "1").Refusal(t, "not_proven")
+		if result["message"] != "backfill requires an exact seal of the historical head in this attempt before the merge" {
+			t.Fatal(result)
+		}
+	}
+	checkMissingSeal()
+	if _, err := f.database(t).Exec(`INSERT INTO artifacts(task, attempt, run, kind, commit_sha, branch, base, text, sealed_at)
+		SELECT task, 2, run, kind, ?, branch, base, text, sealed_at FROM artifacts WHERE task = 1 AND commit_sha = ?`, head, old); err != nil {
+		t.Fatal(err)
+	}
+	checkMissingSeal()
+	f.refusedProof(t, "t_1", 1)
+	if f.countEvents(t, "pull_request.registered") != 0 {
+		t.Fatal("ineligible seals created a checkpoint")
+	}
+}
+
+func TestTrackedPublicationSurvivesLaterFailedLanding(t *testing.T) {
+	for _, reseal := range []bool{false, true} {
+		name := "exact artifact"
+		if reseal {
+			name = "new artifact at same SHA"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := withGitHub(t, "external", "squash")
+			f.Script(map[string][][]action{"t_1": {
+				{{"work": "initial"}, {"report": []string{"result", "published seal"}}},
+				{{"report": []string{"result", "same SHA reseal"}}},
+			}})
+			_, head := f.startAcceptFixture(t)
+			published := f.OK("task", "accept", "t_1")["artifact"].(map[string]any)["id"]
+			if reseal {
+				stop := f.StartDaemon()
+				f.OK("task", "send", "t_1", "Seal the same commit again")
+				f.Eventually("a new artifact for the same SHA", func() bool {
+					a, ok := f.OK("task", "show", "t_1")["artifact"].(map[string]any)
+					return ok && a["id"] != published && a["commit"] == head
+				})
+				f.WaitState("t_1", "done")
+				stop()
+			}
+			if _, err := f.database(t).Exec(`INSERT INTO landings(task, artifact, mode, outcome, pull_request, detail, time)
+				SELECT t.id, t.artifact, 'pull_request', 'failed', '1', 'https://example.test/pull/1', a.sealed_at
+				FROM tasks t JOIN artifacts a ON a.id = t.artifact WHERE t.id = 1`); err != nil {
+				t.Fatal(err)
+			}
+			f.externalSquash(t)
+			testkit.Git(t, f.clone, "push", "-q", "origin", ":"+attemptRef)
+			f.editPRs(t, func(p []map[string]any) []map[string]any { p[0]["head_review"] = head; return p })
+			f.guardRemote(t)
+			result := f.Run("", "task", "register-pr", "t_1", "1").Refusal(t, "not_proven")
+			if result["message"] != "the PR already belongs to another attempt or Shephrd publication has started" || f.countEvents(t, "pull_request.registered") != 0 {
+				t.Fatal(result)
+			}
+			if reseal {
+				f.refusedProof(t, "t_1", 1)
+				return
+			}
+			out := f.OK("task", "verify", "t_1")
+			if out["artifact"].(map[string]any)["id"] != published || out["task"].(map[string]any)["reason"] != "accepted" {
+				t.Fatal(out)
+			}
+		})
+	}
 }
 
 func TestVerifyRefusesConcurrentReseal(t *testing.T) {

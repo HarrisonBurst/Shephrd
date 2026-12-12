@@ -166,9 +166,9 @@ func (e *Env) StartDaemon() func() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.t.Cleanup(func() { log.Close() })
 	info, err := log.Stat()
 	if err != nil {
+		log.Close()
 		e.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -180,6 +180,7 @@ func (e *Env) StartDaemon() func() {
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		cancel()
+		log.Close()
 		e.t.Fatal(err)
 	}
 	done := make(chan struct{})

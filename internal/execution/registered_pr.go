@@ -119,23 +119,20 @@ func proveRegistered(req RegisteredProofRequest) (*RegisteredProof, error) {
 		}
 		return out
 	}
-	p := &RegisteredProof{DefaultTip: tip}
 	carrierParents := parents(req.Carrier)
-	switch {
-	case len(carrierParents) == 1 && !isAncestor(repo, req.Head, carrierParents[0]):
-		base, err := gitcmd.Run(repo, "merge-base", "--all", carrierParents[0], req.Head)
-		if err != nil || !objectID.MatchString(base) || !isAncestor(repo, req.Base, base) {
-			return nil, unproven
-		}
-		p.ReplayBase = base
-	case len(carrierParents) == 2 && carrierParents[1] == req.Head:
-	default:
+	squash := len(carrierParents) == 1 && !isAncestor(repo, req.Head, carrierParents[0])
+	if !squash && !(len(carrierParents) == 2 && carrierParents[1] == req.Head) {
 		return nil, unproven
 	}
-	p.Premerge = carrierParents[0]
+	premerge := carrierParents[0]
+	base, err := gitcmd.Run(repo, "merge-base", "--all", premerge, req.Head)
+	if err != nil || !objectID.MatchString(base) || !isAncestor(repo, req.Base, base) {
+		return nil, unproven
+	}
+	p := &RegisteredProof{DefaultTip: tip, ReplayBase: base}
+	p.Premerge = premerge
 	p.CarrierTree = tree(req.Carrier)
-	if p.ReplayBase != "" {
-		var err error
+	if squash {
 		p.ExpectedTree, err = replayDelta(repo, p.ReplayBase, req.Head, p.Premerge)
 		if err != nil {
 			return nil, unproven

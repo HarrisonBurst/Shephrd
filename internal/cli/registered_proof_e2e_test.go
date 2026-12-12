@@ -57,8 +57,63 @@ func TestRegisteredPRDoesNotFallBackToAncestry(t *testing.T) {
 	f.Refused("landing_failed", "task", "accept", "t_1")
 }
 
+func TestRegisteredStackedChildRequiresPinnedReplayLineage(t *testing.T) {
+	for _, method := range []string{"squash", "merge"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			f := withGitHub(t, "external", "squash")
+			f.OK("task", "create", "--repo", "api", "--objective", "Parent")
+			f.OK("task", "create", "--repo", "api", "--objective", "Child", "--after", "t_1")
+			f.OK("task", "start", "t_1")
+			f.WaitState("t_1", "done")
+			parent := f.OK("task", "accept", "t_1")["artifact"].(map[string]any)
+			ws := f.OK("task", "start", "t_2")["attempt"].(map[string]any)["workspace"].(string)
+			f.WaitState("t_2", "done")
+			child := f.OK("task", "show", "t_2")["artifact"].(map[string]any)
+			if child["base"] != parent["commit"] {
+				t.Fatalf("child was not pinned to the parent: %v, %v", child, parent)
+			}
+			base, head, branch := child["base"].(string), child["commit"].(string), child["branch"].(string)
+			parentBranch := parent["branch"].(string)
+			testkit.Git(t, ws, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+			f.gh(t, "pr", "create", "--repo", f.origin, "--head", branch, "--base", parentBranch, "--title", "External child")
+			f.OK("task", "register-pr", "t_2", "2")
+			f.gh(t, "pr", "merge", "1", "--repo", f.origin, "--squash")
+			testkit.Git(t, f.clone, "push", "-q", "origin", ":refs/heads/"+parentBranch)
+			f.OK("task", "verify", "t_1")
+			f.gh(t, "pr", "edit", "2", "--repo", f.origin, "--base", "main")
+
+			f.checkoutMain(t)
+			testkit.Git(t, f.clone, "revert", "--no-edit", "HEAD")
+			premerge := testkit.Git(t, f.clone, "rev-parse", "HEAD")
+			replayBase := testkit.Git(t, f.clone, "merge-base", "--all", premerge, head)
+			if replayBase != parent["base"] || replayBase == base || testkit.Git(t, f.clone, "diff", "--name-only", replayBase, base) == "" {
+				t.Fatalf("fixture has no parent-only delta outside replay lineage: base=%s replay=%s", base, replayBase)
+			}
+			testkit.Git(t, f.clone, "push", "-q", "origin", "main")
+			f.gh(t, "pr", "merge", "2", "--repo", f.origin, "--"+method)
+			carrier := testkit.Git(t, f.origin, "rev-parse", "main")
+			wantParents := premerge
+			if method == "merge" {
+				wantParents += " " + head
+			}
+			if got := testkit.Git(t, f.origin, "show", "-s", "--format=%P", carrier); got != wantParents {
+				t.Fatalf("carrier parents = %q; want %q", got, wantParents)
+			}
+			if tree := testkit.Git(t, f.clone, "merge-tree", "--write-tree", premerge, head); tree != testkit.Git(t, f.origin, "rev-parse", carrier+"^{tree}") || tree != testkit.Git(t, f.clone, "rev-parse", head+"^{tree}") {
+				t.Fatal("carrier is not the exact clean whole-head integration importing the parent delta")
+			}
+			f.guardRemote(t)
+			f.refusedProof(t, "t_2", 2)
+			if got := testkit.Git(t, ws, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("unproved workspace changed: %s", got)
+			}
+		})
+	}
+}
+
 func TestRegisteredSquashRespectsLocalRecovery(t *testing.T) {
-	for _, mode := range []string{"clean", "ignored", "committed after seal", "neutral merge", "later neutral merge", "private merge", "unreported push", "missing carrier", "wrong carrier", "off-default carrier"} {
+	for _, mode := range []string{"clean", "merge carrier", "ignored", "committed after seal", "neutral merge", "later neutral merge", "private merge", "unreported push", "missing carrier", "wrong carrier", "off-default carrier"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			f := withGitHub(t, "external", "squash")
@@ -83,7 +138,12 @@ func TestRegisteredSquashRespectsLocalRecovery(t *testing.T) {
 				localCommit()
 				testkit.Git(t, ws, "push", "-q", "origin", "HEAD:"+attemptRef)
 			}
-			f.externalSquash(t)
+			if mode == "merge carrier" {
+				f.editPRs(t, func(p []map[string]any) []map[string]any { p[0]["isDraft"] = false; return p })
+				f.gh(t, "pr", "merge", "1", "--repo", f.origin, "--merge")
+			} else {
+				f.externalSquash(t)
+			}
 			switch mode {
 			case "committed after seal":
 				localCommit()
