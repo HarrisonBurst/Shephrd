@@ -19,7 +19,9 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 - Forward the user's request word for word, with the context needed to act on it and the user's actual decisions. Do not write the plan for the sub-driver.
 - Coordinate cross-repository work through one sub-driver per repository. When one must follow another, create the second with `--after <first>`.
 - Leave routine decisions and troubleshooting with the delegated role. Handle escalations about scope changes, consequential choices, genuine ambiguity, unresolved blockers and missing authority. Ask for evidence and a recommendation if absent; obtain explicit approval from the user when required. For example, coordinate a contract change affecting two repositories, but leave retries of transient checks to the sub-driver.
-- Do not supervise grandchildren. Read them with `shephrd task show` when useful, but act only through the sub-driver.
+- After delegating, wait for inbox events. Do not poll sub-drivers or workers for progress. Do not supervise grandchildren; act only through their sub-driver.
+- Review returned evidence and ask the responsible sub-driver for missing evidence or follow-up. Do not repeat SSH probes, rerun tests or inspect processes and worktrees yourself to check progress or verify delegated work.
+- Limit owner checks to what your next action requires. For example, inspect a held task to resolve a blocker or confirm all children are closed before accepting the parent.
 
 ## Handle the inbox
 

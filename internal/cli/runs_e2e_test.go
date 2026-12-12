@@ -384,6 +384,11 @@ func TestDecisionGuidanceReachesEachRole(t *testing.T) {
 		{"main", "", []string{
 			"Leave routine decisions and troubleshooting with the delegated role",
 			"Coordinate cross-repository work",
+			"wait for inbox events",
+			"Do not poll sub-drivers or workers",
+			"ask the responsible sub-driver for missing evidence or follow-up",
+			"Do not repeat SSH probes, rerun tests or inspect processes and worktrees",
+			"Limit owner checks to what your next action requires",
 			"missing authority",
 			"obtain explicit approval",
 			"`shephrd task register-pr <task> <url-or-number>`",
