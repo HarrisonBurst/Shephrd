@@ -21,7 +21,7 @@ A session reports by running `shephrd report`, with its run token from the envir
 | `report question <text>` | `question` | The task becomes `waiting`. |
 | `report result <text>` | `result` | Validated against the deliverable by artifacts and authority. |
 | `report blocker <text>` | `blocker` | The task becomes `held` with reason `blocked`. |
-| `report note <text>` | `note` | Inert. A driver's checkpoint note. |
+| `report note <text>` | `note` | Does not answer requests or notify the owner. A driver's checkpoint closes its turn. |
 
 - Text comes from an argument or stdin. Bodies are bounded at 8 KiB, and notes at 4 KiB; longer material belongs in the deliverable itself.
 - A driver run may omit `--request <seq>` for a question or result only when exactly one request is open. To follow up on an answered request on its own task, it must name that request explicitly; zero open requests never select a historical request implicitly. A worker needs none. For `notify`, a driver may optionally target any request on its own task, open or answered. Omission means an unscoped update, even with exactly one or several open requests. Workers cannot use `--request`. An owner's `task send --reply-to` event has its own sequence but is not a request; an outcome in response to it can be reported unscoped or against the actual request, never against the reply sequence. A notifying report never creates, answers, reopens or closes a request, changes task state, or seals a result; `progress` stays quiet.
@@ -32,9 +32,9 @@ A session reports by running `shephrd report`, with its run token from the envir
 | Role | Turn is reported when | After that |
 |---|---|---|
 | Worker | It reports a `result`, `question` or `blocker` | The supervisor gives it a short grace period to exit, then stops it. |
-| Driver | It reports a closing `note` after its last other report, then exits | The turn ends when the session exits. A driver may report several results and questions in one turn. |
+| Driver | It reports a closing `note` or a `blocker` | On exit after a checkpoint, request states determine the task state. A driver may report several results and questions, or just a checkpoint. |
 
-A run that exits without its turn being reported gets execution's [one nudge](execution.md#reporting-and-output), then is held with `no_report`. A managed interactive Pi worker's native settlement signal is not a report and does not change task state. After proven exit, if an owner message or reply is queued, its ordinary continuation replaces the nudge, rather than running both. The input is still delivered in the next brief, never to the live Pi inbox.
+A run that exits without its turn being reported gets execution's [one nudge](execution.md#reporting-and-output), then is held with `no_report`. Native settlement for a managed interactive Pi worker or sub-driver is not a report and does not change task state. After proven exit, if a wake is pending, its ordinary continuation replaces the nudge, rather than running both. The input is still delivered in the next brief, never to the live Pi inbox.
 
 ## Routing
 
