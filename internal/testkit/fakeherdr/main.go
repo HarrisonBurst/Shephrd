@@ -48,6 +48,10 @@ func main() {
 	case "workspace list":
 		fmt.Println(`{"result":{"workspaces":[{"workspace_id":"w1","label":"tests"}]}}`)
 	case "tab create":
+		if _, err := os.Stat(filepath.Join(dir, "server-missing")); err == nil {
+			fmt.Println(`{"error":{"code":"server_missing","message":"presentation server is not running"}}`)
+			os.Exit(1)
+		}
 		n := strconv.Itoa(len(panes) + 1)
 		label := ""
 		if i := slices.Index(args, "--label"); i >= 0 {
@@ -67,6 +71,11 @@ func main() {
 		}
 		if _, err := os.Stat(filepath.Join(dir, "exit-before-supervisor")); err == nil {
 			p.Closed = true
+			p.Runs++
+			save(panes)
+			break
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ack-without-supervisor")); err == nil {
 			p.Runs++
 			save(panes)
 			break

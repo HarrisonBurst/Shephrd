@@ -30,35 +30,40 @@ type Attempt struct {
 }
 
 type Run struct {
-	ID           int64  `json:"run"`
-	Task         int64  `json:"-"`
-	Attempt      int64  `json:"attempt"`
-	Generation   int64  `json:"generation"`
-	Host         string `json:"host"`
-	Purpose      string `json:"purpose"`
-	Dir          string `json:"dir"`
-	PID          int    `json:"pid,omitempty"`
-	Start        string `json:"-"`
-	Endpoint     string `json:"endpoint,omitempty"`
-	Liveness     string `json:"liveness"`
-	TurnReported bool   `json:"turn_reported"`
-	ExitStatus   *int   `json:"exit_status,omitempty"`
-	StopReason   string `json:"stop_reason,omitempty"`
-	WarnedLong   bool   `json:"-"`
-	FromSeq      int64  `json:"-"`
-	Started      string `json:"started"`
-	LastActivity string `json:"last_activity"`
-	Exited       string `json:"exited,omitempty"`
+	ID            int64  `json:"run"`
+	Task          int64  `json:"-"`
+	Attempt       int64  `json:"attempt"`
+	Generation    int64  `json:"generation"`
+	Host          string `json:"host"`
+	Purpose       string `json:"purpose"`
+	Dir           string `json:"dir"`
+	PID           int    `json:"pid,omitempty"`
+	Start         string `json:"-"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	Liveness      string `json:"liveness"`
+	TurnReported  bool   `json:"turn_reported"`
+	ExitStatus    *int   `json:"exit_status,omitempty"`
+	StopReason    string `json:"stop_reason,omitempty"`
+	WarnedLong    bool   `json:"-"`
+	FromSeq       int64  `json:"-"`
+	Started       string `json:"started"`
+	LastActivity  string `json:"last_activity"`
+	Exited        string `json:"exited,omitempty"`
+	LaunchState   string `json:"launch_state,omitempty"`
+	LaunchStateAt string `json:"launch_state_at,omitempty"`
+	AdmitBy       string `json:"admit_by,omitempty"`
 }
 
 const runColumns = `id, task, attempt, generation, host, purpose, dir, COALESCE(pid, 0), COALESCE(start_time, ''), endpoint, liveness,
-	turn_reported, exit_status, stop_reason, warned_long, from_seq, started_at, last_activity, COALESCE(exited_at, '') FROM runs`
+	turn_reported, exit_status, stop_reason, warned_long, from_seq, started_at, last_activity, COALESCE(exited_at, ''),
+	COALESCE(launch_state, ''), COALESCE(launch_state_at, ''), COALESCE(admit_by, '') FROM runs`
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var status sql.NullInt64
 	err := row.Scan(&r.ID, &r.Task, &r.Attempt, &r.Generation, &r.Host, &r.Purpose, &r.Dir, &r.PID, &r.Start, &r.Endpoint, &r.Liveness,
-		&r.TurnReported, &status, &r.StopReason, &r.WarnedLong, &r.FromSeq, &r.Started, &r.LastActivity, &r.Exited)
+		&r.TurnReported, &status, &r.StopReason, &r.WarnedLong, &r.FromSeq, &r.Started, &r.LastActivity, &r.Exited,
+		&r.LaunchState, &r.LaunchStateAt, &r.AdmitBy)
 	if status.Valid {
 		code := int(status.Int64)
 		r.ExitStatus = &code

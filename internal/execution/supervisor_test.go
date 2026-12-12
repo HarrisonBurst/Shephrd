@@ -35,7 +35,7 @@ func TestSupervisorRecordsExitWhenStartRegistrationFails(t *testing.T) {
 	}
 }
 
-func TestSupervisorRecordsExitForMalformedRun(t *testing.T) {
+func TestSupervisorDoesNotRecordExitForMalformedRun(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -43,8 +43,8 @@ func TestSupervisorRecordsExitForMalformedRun(t *testing.T) {
 	if status := Supervise(dir); status == 0 {
 		t.Fatal("supervisor succeeded after malformed run")
 	}
-	if _, ok := ReadExit(dir); !ok {
-		t.Fatal("supervisor did not write an exit record")
+	if _, ok := ReadExit(dir); ok {
+		t.Fatal("supervisor wrote an exit record without establishing the launch protocol")
 	}
 }
 

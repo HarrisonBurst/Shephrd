@@ -83,6 +83,8 @@ func (x *Executor) Interrupt(ctx context.Context, r *coord.Run, reason string) e
 			return false, nil
 		case reason == "turn_ended" && t.Role == "driver" && t.State == "running":
 			return false, coord.SettleDriver(tx, t)
+		case reason == "start_failed":
+			return false, holdLaunch(tx, t, reason)
 		case (reason != "inactive" && reason != "no_report") || (t.State != "running" && t.State != "waiting"):
 			return false, nil
 		case r.Purpose == "nudge":

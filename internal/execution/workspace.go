@@ -155,6 +155,9 @@ func RunSetup(path, command, logPath string, env []string) error {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = path, env, log, log
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fault.New("setup_unconfirmed", "setup command timed out; see %s", logPath)
+		}
 		return fault.New("setup_failed", "setup command failed: %v; see %s", err, logPath)
 	}
 	return nil
