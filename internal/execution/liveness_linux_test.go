@@ -39,7 +39,7 @@ func TestReconcileRecordedExitWithZombieOnlyGroup(t *testing.T) {
 	if _, err := db.Exec(`UPDATE runs SET pid = ?, start_time = ? WHERE id = ?`, id.PID, id.Start, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeExitRecord(run.Dir, ExitRecord{Status: 0}); err != nil {
+	if err := writeRunJSON(ExitPath(run.Dir), ExitRecord{Status: 0}); err != nil {
 		t.Fatal(err)
 	}
 	x.Host = func(string) (Host, error) { return &Local{Env: HostEnv{Host: "workhorse"}}, nil }

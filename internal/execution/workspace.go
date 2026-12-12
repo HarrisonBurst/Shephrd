@@ -1,14 +1,11 @@
 package execution
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"shephrd/internal/fault"
 	"shephrd/internal/gitcmd"
@@ -140,25 +137,6 @@ func VerifyWorkspace(repo, path, branch, base string) error {
 	want, err := gitcmd.Run(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || filepath.Clean(common) != filepath.Clean(want) {
 		return mismatch("belongs to %s, not %s", common, repo)
-	}
-	return nil
-}
-
-func RunSetup(path, command, logPath string, env []string) error {
-	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer log.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = path, env, log, log
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return fault.New("setup_unconfirmed", "setup command timed out; see %s", logPath)
-		}
-		return fault.New("setup_failed", "setup command failed: %v; see %s", err, logPath)
 	}
 	return nil
 }

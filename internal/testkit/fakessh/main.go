@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type target struct {
@@ -47,13 +48,16 @@ func main() {
 	cmd := exec.Command(t.Command[0], t.Command[1:]...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.Home, "SSH_ORIGINAL_COMMAND=" + command}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	var header struct {
+		Op string `json:"op"`
+	}
+	json.Unmarshal([]byte(command), &header)
+	waitPaused(dir, name, "before", header.Op)
 	err := cmd.Run()
+	waitPaused(dir, name, "after", header.Op)
 	drop := filepath.Join(dir, "drop", name)
 	if wanted, statErr := os.ReadFile(drop); statErr == nil {
-		var header struct {
-			Op string `json:"op"`
-		}
-		if len(wanted) == 0 || json.Unmarshal([]byte(command), &header) == nil && header.Op == string(wanted) {
+		if len(wanted) == 0 || header.Op == string(wanted) {
 			os.Remove(drop)
 			fail("Connection to " + name + " closed by remote host.")
 		}
@@ -65,6 +69,25 @@ func main() {
 	if err != nil {
 		fail(err.Error())
 	}
+}
+
+func waitPaused(dir, target, phase, op string) {
+	if op == "" {
+		return
+	}
+	path := filepath.Join(dir, "pause", target+"-"+phase+"-"+op)
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	if err := os.WriteFile(path+".entered", nil, 0o600); err != nil {
+		fail(err.Error())
+	}
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+	fail("timed out at " + phase + " " + op)
 }
 
 func fail(message string) {

@@ -26,11 +26,6 @@ type (
 		Branch string `json:"branch"`
 		Base   string `json:"base"`
 	}
-	SetupRequest struct {
-		Path    string `json:"path"`
-		Command string `json:"command"`
-		Log     string `json:"log"`
-	}
 	ReadOnlyRequest struct {
 		Path     string `json:"path"`
 		ReadOnly bool   `json:"read_only"`
@@ -179,15 +174,24 @@ func handle(ctx context.Context, env HostEnv, op string, body []byte) (any, erro
 			return nil, err
 		}
 		return struct{}{}, VerifyWorkspace(req.Repo, req.Path, req.Branch, req.Base)
-	case "setup":
-		req, err := decode[SetupRequest](body)
+	case "prepare_setup":
+		scope, err := decode[setupScope](body)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(filepath.Dir(req.Log), 0o700); err != nil {
+		return struct{}{}, prepareSetup(ctx, env, scope)
+	case "run_setup":
+		req, err := decode[setupRequest](body)
+		if err != nil {
 			return nil, err
 		}
-		return struct{}{}, RunSetup(req.Path, req.Command, req.Log, []string{"PATH=" + env.Path, "HOME=" + env.Home})
+		return runSetup(env, req)
+	case "stop_setup":
+		scope, err := decode[setupScope](body)
+		if err != nil {
+			return nil, err
+		}
+		return stopSetupOnHost(ctx, env, scope)
 	case "read_only":
 		req, err := decode[ReadOnlyRequest](body)
 		if err != nil {
