@@ -171,6 +171,12 @@ func TestReleaseRetainsUncertainLifecycleAndForeignWorktree(t *testing.T) {
 }
 
 func TestReleaseRetainsRevokedLaunchDuringSetup(t *testing.T) {
+	t.Run("deadline", func(t *testing.T) { testReleaseRetainsRevokedLaunchDuringSetup(t, false) })
+	t.Run("explicit_stop", func(t *testing.T) { testReleaseRetainsRevokedLaunchDuringSetup(t, true) })
+}
+
+func testReleaseRetainsRevokedLaunchDuringSetup(t *testing.T, explicitStop bool) {
+	t.Helper()
 	env := initialized(t)
 	env.InstallHarnesses()
 	env.AppendConfig("[defaults]\nharness = \"codex\"")
@@ -189,20 +195,29 @@ func TestReleaseRetainsRevokedLaunchDuringSetup(t *testing.T) {
 		workspace = strings.TrimSpace(string(body))
 		return err == nil && len(body) > 0 && body[len(body)-1] == '\n'
 	})
-	env.OK("task", "stop", "t_1")
+	if explicitStop {
+		env.OK("task", "stop", "t_1")
+		(<-started).Refusal(t, "setup_cancelled")
+	} else {
+		expireLaunch(t, env, false)
+		env.OK("workspace", "reconcile")
+	}
 	checkRevoked(t, env)
 	for _, args := range [][]string{{"task", "discard", "t_1", "--attempt", "1"}, {"task", "discard", "t_1"}} {
 		out := env.OK(args...)
 		if len(toStrings(out["released"])) != 0 || !slices.Equal(toStrings(out["retained"]), []string{workspace}) {
-			t.Fatalf("discard removed a workspace while setup was still active: %v", out)
+			t.Fatalf("discard removed a workspace without natural setup completion: %v", out)
 		}
 	}
 	env.OK("workspace", "reconcile")
 	if _, err := os.Lstat(workspace); err != nil {
-		t.Fatalf("reconcile removed a workspace while setup was still active: %v", err)
+		t.Fatalf("reconcile removed a workspace without natural setup completion: %v", err)
 	}
 	if got := releaseReasons(env); !slices.Equal(got, []string{"workspace_uncertain"}) {
 		t.Fatalf("setup retention reason: %v", got)
+	}
+	if explicitStop {
+		return
 	}
 	fixtureFile(t, proceed, "", 0o600)
 	(<-started).Refusal(t, "stale_run")
