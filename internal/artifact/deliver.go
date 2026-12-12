@@ -136,6 +136,9 @@ func recordLanding(tx *store.Tx, c coord.Caller, t *coord.Task, art *Artifact, m
 }
 
 func (s *Service) close(tx *store.Tx, c coord.Caller, t *coord.Task, art *Artifact, proof, source string, wake bool) error {
+	if t.State != "done" || t.ArtifactID != art.ID || art.TaskID != t.ID {
+		return fault.New("stale_result", "%s no longer has the result that was checked", t.Ref)
+	}
 	if _, err := tx.Emit("task.published", c.String(), t.ID, 0, 0, map[string]any{"task": t.Ref, "artifact": art.Ref, "branch": art.Branch}); err != nil {
 		return err
 	}
@@ -149,86 +152,13 @@ func (s *Service) close(tx *store.Tx, c coord.Caller, t *coord.Task, art *Artifa
 }
 
 func (s *Service) finish(ctx context.Context, c coord.Caller, id int64, out *Delivered) (*Delivered, error) {
-	released, retained, err := s.Release(ctx, id, false)
+	released, retained, err := s.Release(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	out.Released, out.Retained = released, retained
 	out.Task, err = coord.Load(s.DB, id)
 	return out, err
-}
-
-// Release removes a closed task's held workspaces that are clean and have
-// no live process. A dirty one stays held and its owner is told.
-func (s *Service) Release(ctx context.Context, id int64, force bool) (released, retained []string, err error) {
-	t, err := coord.Load(s.DB, id)
-	if err != nil {
-		return nil, nil, err
-	}
-	attempts, err := coord.Attempts(s.DB, `task = ? AND workspace_state = 'held'`, t.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	released, retained = []string{}, []string{}
-	for _, a := range attempts {
-		ok, err := s.removable(t, a)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !ok {
-			retained = append(retained, a.Workspace)
-			continue
-		}
-		path := ""
-		if t.RepoID != 0 {
-			if path, _, _, err = s.repo(t); err != nil {
-				return nil, nil, err
-			}
-		}
-		sealed, err := sealedFiles(s.DB, t.ID, a.N)
-		if err != nil {
-			return nil, nil, err
-		}
-		host, err := s.Host(a.Host)
-		if err != nil {
-			return nil, nil, err
-		}
-		removeErr := host.Call(ctx, "remove_workspace", execution.RemoveRequest{
-			Repo: path, Path: a.Workspace, Branch: a.Branch, Base: a.Base, Force: force, Sealed: sealed,
-		}, nil)
-		err = s.DB.Write(ctx, func(tx *store.Tx) error {
-			switch {
-			case removeErr == nil:
-				return coord.SetWorkspaceState(tx, "system", a, "released", "")
-			case fault.As(removeErr).Kind == "workspace_dirty":
-				seq, err := tx.Emit("workspace.retained", "system", t.ID, a.N, 0, map[string]any{
-					"attempt": a.N, "path": a.Workspace, "reason": "uncommitted changes",
-				})
-				if err != nil {
-					return err
-				}
-				return coord.WakeOwner(tx, t, seq)
-			default:
-				return coord.SetWorkspaceState(tx, "system", a, "unknown", "")
-			}
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if removeErr == nil {
-			released = append(released, a.Workspace)
-		} else {
-			retained = append(retained, a.Workspace)
-		}
-	}
-	return released, retained, nil
-}
-
-// removable is true only when no run of the attempt might still be alive.
-func (s *Service) removable(t *coord.Task, a *coord.Attempt) (bool, error) {
-	var alive int
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM runs WHERE task = ? AND attempt = ? AND liveness != 'exited'`, t.ID, a.N).Scan(&alive)
-	return alive == 0, err
 }
 
 // Verify re-checks proof for code merged outside Shephrd. It never
@@ -310,7 +240,7 @@ func (s *Service) Discard(ctx context.Context, c coord.Caller, t *coord.Task, at
 		if err != nil {
 			return nil, err
 		}
-		if ok, err := s.removable(t, a); err != nil || !ok {
+		if ok, err := removable(s.DB, a); err != nil || !ok {
 			if err != nil {
 				return nil, err
 			}
@@ -320,7 +250,7 @@ func (s *Service) Discard(ctx context.Context, c coord.Caller, t *coord.Task, at
 			return nil, err
 		}
 	}
-	released, retained, err := s.Release(ctx, t.ID, true)
+	released, retained, err := s.release(ctx, t.ID, attempt, true)
 	if err != nil {
 		return nil, err
 	}
@@ -347,33 +277,4 @@ func dependentsChanged(tx *store.Tx, c coord.Caller, t *coord.Task, change strin
 		}
 	}
 	return nil
-}
-
-// sealedFiles lists the report files snapshotted from an attempt.
-func sealedFiles(q coord.Querier, task, attempt int64) ([]string, error) {
-	rows, err := q.Query(`SELECT id FROM artifacts WHERE task = ? AND attempt = ? AND kind = 'report'`, task, attempt)
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	var files []string
-	for _, id := range ids {
-		art, err := Load(q, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range art.Files {
-			files = append(files, f.Path)
-		}
-	}
-	return files, nil
 }
