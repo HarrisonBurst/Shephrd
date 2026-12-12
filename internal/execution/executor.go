@@ -279,7 +279,7 @@ func (x *Executor) launch(ctx context.Context, host Host, t *coord.Task, a *coor
 	var launched LaunchResponse
 	err = host.Call(ctx, "launch", LaunchRequest{
 		RunDir: run.Dir, Brief: brief, Token: token, Title: label,
-		Spec: RunSpec{RunID: run.ID, LaunchProtocol: coord.LaunchProtocol, Command: command.Command, Env: command.Env, Workspace: a.Workspace, Harness: a.Harness, Session: command.Session, Interactive: interactive, Label: label},
+		Spec: RunSpec{RunID: run.ID, LaunchProtocol: coord.LaunchProtocol, Command: command.Command, Env: command.Env, Workspace: a.Workspace, Harness: a.Harness, Session: command.Session, Interactive: interactive, PiWorker: interactive && t.Role == "worker" && a.Harness == "pi", Label: label},
 	}, &launched)
 	if err != nil {
 		if fault.As(err).Kind == openFailed {
@@ -311,7 +311,7 @@ func (x *Executor) brief(ctx context.Context, shephrd string, t *coord.Task, a *
 	if err != nil {
 		return "", err
 	}
-	if run.Purpose == "nudge" && previous != nil {
+	if previous != nil && (run.Purpose == "nudge" || run.Purpose == "continue" && previous.NeedsPiRecovery()) {
 		in.nudge = "no_report"
 		if previous.StopReason == "inactive" {
 			in.nudge = "inactive"

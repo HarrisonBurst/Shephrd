@@ -26,6 +26,7 @@ type action struct {
 	Git     []string          `json:"git"`
 	Sleep   string            `json:"sleep"`
 	Wait    string            `json:"wait"`
+	PiEvent string            `json:"pi_event"`
 	Exit    *int              `json:"exit"`
 }
 
@@ -104,6 +105,7 @@ func main() {
 			actions = []action{{Report: []string{"result", "done"}}}
 		}
 	}
+	piShutdown := false
 	for _, a := range actions {
 		switch {
 		case a.Work != "":
@@ -135,6 +137,28 @@ func main() {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
+		case a.PiEvent != "":
+			if harness != "pi" || !interactive {
+				panic("Pi lifecycle event in a non-interactive Pi fixture")
+			}
+			if a.PiEvent == "agent_settled" && !piShutdown {
+				if i := slices.Index(args, "--extension"); i >= 0 && filepath.Base(args[i+1]) == "pi-settlement.ts" {
+					if _, err := os.Stat(args[i+1]); err != nil {
+						panic(err)
+					}
+					fd, err := strconv.Atoi(os.Getenv("SHEPHRD_PI_SETTLEMENT_FD"))
+					if err != nil || fd < 3 {
+						panic("missing Pi settlement pipe")
+					}
+					pipe := os.NewFile(uintptr(fd), "settlement")
+					if _, err := pipe.WriteString("S"); err != nil {
+						panic(err)
+					}
+					pipe.Close()
+					piShutdown = true
+				}
+			}
+			record(dir, map[string]any{"task": task, "run": index, "pi_event": a.PiEvent})
 		case a.Exit != nil:
 			os.Exit(*a.Exit)
 		}
@@ -153,7 +177,7 @@ func main() {
 		}
 		fmt.Printf("{\"type\":\"result\",\"session_id\":%q,\"result\":%q}\n", session, "fake reply "+strconv.Itoa(index))
 	}
-	if interactive {
+	if interactive && !piShutdown {
 		fmt.Println("turn finished; waiting for input")
 		time.Sleep(time.Hour)
 	}

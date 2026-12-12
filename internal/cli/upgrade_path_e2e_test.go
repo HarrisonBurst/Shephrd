@@ -33,7 +33,7 @@ func TestInstalledCLIPathFailsClosedBeforeNewRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "wrong-release":
-				_, v2 := upgradeBinaries(t)
+				_, v2, _ := upgradeBinaries(t)
 				if err := os.Symlink(v2, env.Installed); err != nil {
 					t.Fatal(err)
 				}

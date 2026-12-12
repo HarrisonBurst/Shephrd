@@ -44,6 +44,24 @@ func CheckHarness(reg *plugin.Registry, name string) (*plugin.Plugin, error) {
 	return provider, nil
 }
 
+func (x *Executor) FinishPiExit(ctx context.Context, r *coord.Run) error {
+	if !x.stopGroup(ctx, r) {
+		return x.write(ctx, func(tx *store.Tx) error {
+			fresh, err := coord.LoadRun(tx, r.ID)
+			if err != nil || fresh.Liveness == "exited" || fresh.Liveness == "unknown" {
+				return err
+			}
+			t, err := coord.Load(tx, r.Task)
+			if err != nil {
+				return err
+			}
+			return setUnknown(tx, fresh, t, "lost")
+		})
+	}
+	_, err := x.Probe(ctx, r)
+	return err
+}
+
 // Interrupt stops a live run Shephrd decided to end: a worker whose turn
 // was reported but whose process lingers, or a run inactive for too long.
 // An inactive run gets the one nudge; an inactive nudge holds the task.
@@ -87,7 +105,12 @@ func (x *Executor) Interrupt(ctx context.Context, r *coord.Run, reason string) e
 			return false, holdLaunch(tx, t, reason)
 		case (reason != "inactive" && reason != "no_report") || (t.State != "running" && t.State != "waiting"):
 			return false, nil
-		case r.Purpose == "nudge":
+		}
+		recovery, err := r.IsRecoveryRun(tx)
+		if err != nil {
+			return false, err
+		}
+		if recovery {
 			return false, coord.Hold(tx, t, reason)
 		}
 		return true, nil

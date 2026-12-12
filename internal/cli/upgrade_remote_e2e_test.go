@@ -13,7 +13,7 @@ import (
 )
 
 func TestUpgradedWorkerUsesItsOwnProfileAndMatchingAgent(t *testing.T) {
-	v1, v2 := upgradeBinaries(t)
+	v1, v2, _ := upgradeBinaries(t)
 	m := threeMachines(t)
 	m.home.Bin = v2
 	installRelease(t, m.home, v2)

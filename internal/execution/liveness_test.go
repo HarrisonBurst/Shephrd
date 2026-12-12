@@ -169,6 +169,60 @@ func TestProbeHoldsWhenSupervisorIsGoneButGroupIsAlive(t *testing.T) {
 	}
 }
 
+func TestPiSettlementStillNeedsMatchingExitAndGroupProof(t *testing.T) {
+	for _, scenario := range []struct {
+		name, proof, expected string
+		matching, settled     bool
+	}{
+		{"live supervisor", "live", "live", true, false},
+		{"uncertain group", "unknown", "unknown", true, false},
+		{"late prior receipt", "exited", "exited", false, false},
+		{"proven exit", "exited", "exited", true, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := context.Background()
+			host := &livenessHost{probe: scenario.proof}
+			db, x, task, run := livenessFixture(t, host, true, "running")
+			if _, err := db.Exec(`UPDATE runs SET launch_state = 'ready' WHERE id = ?`, run.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE tasks SET wake_at = ? WHERE id = ?`, store.Timestamp(time.Now()), task.ID); err != nil {
+				t.Fatal(err)
+			}
+			run.LaunchState = "ready"
+			host.exit = ExitResponse{Found: true, Record: ExitRecord{RunID: run.ID, SupervisorPID: run.PID, SupervisorStartTime: run.Start, PiSettled: true}}
+			if !scenario.matching {
+				host.exit.Record.SupervisorStartTime = "previous"
+			}
+			if got, err := x.Probe(ctx, run); got != scenario.expected || err != nil {
+				t.Fatalf("probe: %s, %v", got, err)
+			}
+			if run.PiSettled != scenario.settled || run.TurnReported {
+				t.Fatalf("unexpected settlement/report state: %+v", run)
+			}
+			current, err := coord.Load(db, task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if allowed := coord.CheckRunnable(db, current, "continue") == nil; allowed != scenario.settled {
+				t.Fatalf("wake authorization = %v for task %+v", allowed, current)
+			}
+			if scenario.settled {
+				if fault.As(coord.CheckRunnable(db, current, "nudge")).Kind != "wake_pending" {
+					t.Fatal("nudge would consume a pending owner wake")
+				}
+				host.probe = "unknown"
+				if err := x.FinishPiExit(ctx, run); err != nil {
+					t.Fatal(err)
+				}
+				if err := coord.CheckRunnable(db, current, "continue"); err != nil {
+					t.Fatalf("proven exit was lost: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestFailedStopPreservesUnknownLivenessOnClosedStates(t *testing.T) {
 	for _, state := range []string{"done", "closed"} {
 		t.Run(state, func(t *testing.T) {

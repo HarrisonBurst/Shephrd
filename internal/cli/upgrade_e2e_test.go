@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,7 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func upgradeBinaries(t *testing.T) (string, string) {
+func upgradeBinaries(t *testing.T) (string, string, int) {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -72,11 +74,20 @@ func upgradeBinaries(t *testing.T) (string, string) {
 		}
 		return path
 	}
-	v1 := build(legacy, "fixture-v1")
-	if err := os.WriteFile(filepath.Join(migrations, "0008_upgrade_probe.sql"), []byte("ALTER TABLE landings ADD COLUMN upgrade_probe TEXT NOT NULL DEFAULT '';\n"), 0o644); err != nil {
+	files, err := filepath.Glob(filepath.Join(migrations, "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("fixture migrations: %v", err)
+	}
+	prefix, _, _ := strings.Cut(filepath.Base(files[len(files)-1]), "_")
+	latest, err := strconv.Atoi(prefix)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return v1, build(legacy, "fixture-v2")
+	v1 := build(legacy, "fixture-v1")
+	if err := os.WriteFile(filepath.Join(migrations, fmt.Sprintf("%04d_upgrade_probe.sql", latest+1)), []byte("ALTER TABLE landings ADD COLUMN upgrade_probe TEXT NOT NULL DEFAULT '';\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return v1, build(legacy, "fixture-v2"), latest
 }
 
 func mustReadIfExists(path string) string {
@@ -119,7 +130,7 @@ func migrationVersion(t *testing.T, env *testkit.Env) int {
 }
 
 func TestActiveRunSurvivesStoreMigration(t *testing.T) {
-	v1, v2 := upgradeBinaries(t)
+	v1, v2, version := upgradeBinaries(t)
 	for _, host := range []string{"m4", "workhorse"} {
 		t.Run(host, func(t *testing.T) {
 			env := testkit.NewEnv(t)
@@ -156,7 +167,7 @@ func TestActiveRunSurvivesStoreMigration(t *testing.T) {
 			env.Eventually("v1 progress from active harness", func() bool {
 				return len(env.Calls()) >= 2 && env.Task("t_1")["state"] == "running"
 			})
-			if migrationVersion(t, env) != 7 {
+			if migrationVersion(t, env) != version {
 				t.Fatal("v1 migration chain is incomplete")
 			}
 			var spec struct {
@@ -188,7 +199,7 @@ func TestActiveRunSurvivesStoreMigration(t *testing.T) {
 			env.Bin = v2
 			env.OK("task", "show", "t_1")
 			env.StartDaemon()
-			if migrationVersion(t, env) != 8 {
+			if migrationVersion(t, env) != version+1 {
 				t.Fatal("v2 did not migrate the store")
 			}
 			old := env.Bin
