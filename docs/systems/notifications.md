@@ -34,7 +34,7 @@ A session reports by running `shephrd report`, with its run token from the envir
 | Worker | It reports a `result`, `question` or `blocker` | The supervisor gives it a short grace period to exit, then stops it. |
 | Driver | It reports a closing `note` after its last other report, then exits | The turn ends when the session exits. A driver may report several results and questions in one turn. |
 
-A run that exits without its turn being reported gets execution's [one nudge](execution.md#reporting-and-output), then is held with `no_report`.
+A run that exits without its turn being reported gets execution's [one nudge](execution.md#reporting-and-output), then is held with `no_report`. A managed interactive Pi worker's native settlement signal is not a report and does not change task state. After proven exit, if an owner message or reply is queued, its ordinary continuation replaces the nudge, rather than running both. The input is still delivered in the next brief, never to the live Pi inbox.
 
 ## Routing
 

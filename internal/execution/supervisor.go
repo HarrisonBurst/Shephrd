@@ -39,6 +39,7 @@ type RunSpec struct {
 	Account        []string          `json:"account,omitempty"`
 	// Interactive runs the harness's own UI on the supervisor's terminal.
 	Interactive bool   `json:"interactive,omitempty"`
+	PiWorker    bool   `json:"pi_worker,omitempty"`
 	Label       string `json:"label,omitempty"`
 }
 
@@ -53,6 +54,7 @@ type ExitRecord struct {
 	RunID               int64  `json:"run_id,omitempty"`
 	SupervisorPID       int    `json:"supervisor_pid,omitempty"`
 	SupervisorStartTime string `json:"supervisor_start_time,omitempty"`
+	PiSettled           bool   `json:"pi_settled,omitempty"`
 }
 
 func LogPath(runDir string) string   { return filepath.Join(runDir, "session.log") }
@@ -164,9 +166,22 @@ func Supervise(runDir string) int {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		fmt.Printf("\033]0;%s\007", spec.Label)
 	}
+	var settledReader, settledWriter *os.File
+	if !legacy && spec.Interactive && spec.PiWorker {
+		settledReader, settledWriter, err = observePiSettlement(runDir, cmd)
+		if err != nil {
+			fmt.Fprintln(log, "shephrd: Pi settlement unavailable:", err)
+		} else {
+			defer settledReader.Close()
+		}
+	}
 	started := time.Now()
 	status := 0
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	if settledWriter != nil {
+		settledWriter.Close()
+	}
+	if err != nil {
 		fmt.Fprintf(log, "\nshephrd: harness failed to start: %v\n", err)
 		status = 127
 	} else {
@@ -177,11 +192,29 @@ func Supervise(runDir string) int {
 			}
 		}
 		done := make(chan struct{})
+		turnCtx := context.Background()
+		var cancelPoll context.CancelFunc
+		var pollDone chan struct{}
+		if settledReader != nil {
+			turnCtx, cancelPoll = context.WithCancel(turnCtx)
+			defer cancelPoll()
+			pollDone = make(chan struct{})
+		}
 		if spec.Interactive {
-			go spec.endTurn(token, cmd.Process, done)
+			go func() {
+				if pollDone != nil {
+					defer close(pollDone)
+				}
+				spec.endTurn(turnCtx, token, cmd.Process, done)
+			}()
 		}
 		err := cmd.Wait()
 		close(done)
+		if settledReader != nil {
+			cancelPoll()
+			<-pollDone
+			record.PiSettled = readPiSettlement(settledReader)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			status = exit.ExitCode()
@@ -196,7 +229,7 @@ func Supervise(runDir string) int {
 		record.Session = codexSession(LogPath(runDir))
 	}
 	hold := false
-	if spec.Interactive {
+	if spec.Interactive && !record.PiSettled {
 		ended, err := spec.turnEnded(token)
 		hold = err != nil || !ended
 		if hold {
@@ -260,7 +293,7 @@ func (s RunSpec) admit(token string, identity []string) error {
 
 func (s RunSpec) callback(ctx context.Context, token string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, s.Shephrd, args...)
-	if _, bounded := ctx.Deadline(); bounded {
+	if ctx.Done() != nil {
 		cmd.WaitDelay = time.Second
 	}
 	cmd.Env = s.environment(token)
@@ -298,14 +331,14 @@ func (s RunSpec) turnEnded(token string) (bool, error) {
 
 // endTurn ends an interactive harness once its turn is reported, or once
 // the run is no longer current, after a short grace to finish writing.
-func (s RunSpec) endTurn(token string, harness *os.Process, done <-chan struct{}) {
+func (s RunSpec) endTurn(ctx context.Context, token string, harness *os.Process, done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
 			return
 		case <-time.After(2 * time.Second):
 		}
-		out, err := s.shephrdOutput(token, "_turn")
+		out, err := s.callback(ctx, token, "_turn")
 		var turn struct {
 			Ended bool `json:"ended"`
 		}

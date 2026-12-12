@@ -202,6 +202,14 @@ func (d *Daemon) observe(ctx context.Context, x *execution.Executor, cfg *config
 		if host, err := x.Host(r.Host); err == nil {
 			var exit execution.ExitResponse
 			if host.Call(ctx, "exit_record", execution.RunDirRequest{RunDir: r.Dir}, &exit) == nil && exit.Matches(r) {
+				if exit.Record.PiSettled && r.LaunchState == "ready" {
+					if ended, err := time.Parse(time.RFC3339Nano, exit.Record.Time); err == nil && time.Since(ended) >= turnGrace {
+						if err := x.FinishPiExit(ctx, r); err != nil {
+							d.logf("finish Pi exit %s: %v", t.Ref, err)
+						}
+					}
+					continue
+				}
 				if !r.TurnReported && r.Endpoint != "" {
 					if ended, err := time.Parse(time.RFC3339Nano, exit.Record.Time); err == nil && time.Since(ended) < turnGrace {
 						continue
@@ -234,7 +242,10 @@ func (d *Daemon) observe(ctx context.Context, x *execution.Executor, cfg *config
 }
 
 func (d *Daemon) nudge(ctx context.Context, x *execution.Executor) error {
-	runs, err := coord.Runs(d.db, `liveness = 'exited' AND turn_reported = 0 AND stop_reason = '' AND purpose != 'nudge' AND id = (SELECT run FROM tasks WHERE tasks.id = runs.task)`)
+	runs, err := coord.Runs(d.db, `liveness = 'exited' AND turn_reported = 0 AND stop_reason = '' AND purpose != 'nudge'
+		AND id = (SELECT run FROM tasks WHERE tasks.id = runs.task)
+		AND (pi_settled = 0 OR (exited_at <= ? AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = runs.task AND wake_at IS NOT NULL)))`,
+		store.Timestamp(time.Now().Add(-turnGrace)))
 	if err != nil {
 		return err
 	}
@@ -246,7 +257,7 @@ func (d *Daemon) nudge(ctx context.Context, x *execution.Executor) error {
 		if t.State != "running" && t.State != "waiting" {
 			continue
 		}
-		if _, err := x.Start(ctx, "system", t.ID, "nudge", nil); err != nil {
+		if _, err := x.Start(ctx, "system", t.ID, "nudge", nil); err != nil && fault.As(err).Kind != "wake_pending" {
 			d.logf("nudge %s: %v", t.Ref, err)
 		}
 	}

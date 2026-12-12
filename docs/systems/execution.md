@@ -120,6 +120,10 @@ Sessions report only by calling `shephrd report`, defined by [notification and r
 
 A run that exits without reporting a result, question or blocker gets **one nudge**: a continuation run whose brief says it finished without reporting and must call `shephrd report`. If that run also exits without reporting, the task is `held` with reason `no_report`.
 
+For a newly launched interactive Pi worker, the supervisor loads a bundled extension for that invocation. Pi's final `agent_settled` event (not `agent_end`, message completion, retry or compaction) signals over a pipe inherited by that Pi process, then requests Pi's graceful shutdown. An aborted turn does not signal. The supervisor includes settlement in its identity-bound exit record, without holding the terminal for Enter. The signal does not report the turn, validate a result, or prove exit. The daemon still requires proof that the supervisor and its group are gone, and applies any committed terminal report normally. Failed proof never permits a new launch. No watcher or live owner-message delivery is enabled by this extension.
+
+After a settled Pi worker exits without a report, pending owner input takes the ordinary wake path, in the same attempt and native session. The continuation is that run's one recovery opportunity and its brief reminds the worker to report. If there is no pending owner input, the daemon waits a 30-second grace from recorded exit before offering the ordinary no-report nudge. A wake committed before nudge reservation takes precedence even during that grace. If the recovery run also exits unreported, the task is held with `no_report`; any further queued messages remain durable for explicit resume.
+
 ### Inactivity
 
 There is no fixed deadline. A run that reports nothing, not even progress, for its role's inactivity timeout, 30 minutes by default and configurable per role, is stopped as below and gets one nudge the same way. If the nudged run is also inactive, the task is `held` with reason `inactive`. A long run that keeps reporting progress is never stopped.

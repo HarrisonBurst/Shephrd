@@ -128,6 +128,11 @@ func (x *Executor) probeLaunch(ctx context.Context, r *coord.Run) (string, error
 			if exit.Matches(fresh) {
 				status, session = exit.Record.Status, exit.Record.Session
 				if fresh.LaunchState == "ready" {
+					if exit.Record.PiSettled {
+						if _, err := tx.Exec(`UPDATE runs SET pi_settled = 1 WHERE id = ?`, fresh.ID); err != nil {
+							return err
+						}
+					}
 					return coord.RecordExit(tx, fresh, status, session)
 				}
 				reason = "start_failed"

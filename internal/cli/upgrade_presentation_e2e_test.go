@@ -10,7 +10,7 @@ import (
 )
 
 func TestPresentedSupervisorFinishesThroughInstalledCLI(t *testing.T) {
-	v1, v2 := upgradeBinaries(t)
+	v1, v2, version := upgradeBinaries(t)
 	env := testkit.NewEnv(t)
 	env.Bin = v1
 	installRelease(t, env, v1)
@@ -37,7 +37,7 @@ func TestPresentedSupervisorFinishesThroughInstalledCLI(t *testing.T) {
 	env.Bin = v2
 	env.OK("task", "show", "t_1")
 	env.StartDaemon()
-	if migrationVersion(t, env) != 8 {
+	if migrationVersion(t, env) != version+1 {
 		t.Fatal("presented migration did not apply")
 	}
 	if err := os.WriteFile(filepath.Join(env.Home, ".fakeharness", "upgrade"), nil, 0o600); err != nil {

@@ -42,6 +42,7 @@ type Run struct {
 	Endpoint      string `json:"endpoint,omitempty"`
 	Liveness      string `json:"liveness"`
 	TurnReported  bool   `json:"turn_reported"`
+	PiSettled     bool   `json:"pi_settled,omitempty"`
 	ExitStatus    *int   `json:"exit_status,omitempty"`
 	StopReason    string `json:"stop_reason,omitempty"`
 	WarnedLong    bool   `json:"-"`
@@ -55,14 +56,14 @@ type Run struct {
 }
 
 const runColumns = `id, task, attempt, generation, host, purpose, dir, COALESCE(pid, 0), COALESCE(start_time, ''), endpoint, liveness,
-	turn_reported, exit_status, stop_reason, warned_long, from_seq, started_at, last_activity, COALESCE(exited_at, ''),
+	turn_reported, pi_settled, exit_status, stop_reason, warned_long, from_seq, started_at, last_activity, COALESCE(exited_at, ''),
 	COALESCE(launch_state, ''), COALESCE(launch_state_at, ''), COALESCE(admit_by, '') FROM runs`
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var status sql.NullInt64
 	err := row.Scan(&r.ID, &r.Task, &r.Attempt, &r.Generation, &r.Host, &r.Purpose, &r.Dir, &r.PID, &r.Start, &r.Endpoint, &r.Liveness,
-		&r.TurnReported, &status, &r.StopReason, &r.WarnedLong, &r.FromSeq, &r.Started, &r.LastActivity, &r.Exited,
+		&r.TurnReported, &r.PiSettled, &status, &r.StopReason, &r.WarnedLong, &r.FromSeq, &r.Started, &r.LastActivity, &r.Exited,
 		&r.LaunchState, &r.LaunchStateAt, &r.AdmitBy)
 	if status.Valid {
 		code := int(status.Int64)
@@ -99,6 +100,21 @@ func PreviousRun(q Querier, task, generation int64) (*Run, error) {
 		return nil, nil
 	}
 	return r, err
+}
+
+func (r *Run) NeedsPiRecovery() bool {
+	return r.PiSettled && !r.TurnReported && r.StopReason == "" && r.Liveness == "exited"
+}
+
+func (r *Run) IsRecoveryRun(q Querier) (bool, error) {
+	if r.Purpose == "nudge" {
+		return true, nil
+	}
+	if r.Purpose != "continue" {
+		return false, nil
+	}
+	prev, err := PreviousRun(q, r.Task, r.Generation)
+	return prev != nil && prev.Attempt == r.Attempt && prev.NeedsPiRecovery(), err
 }
 
 // CurrentRun returns the task's current run, or nil if it never ran.
@@ -270,6 +286,15 @@ func CheckRunnable(q Querier, t *Task, purpose string) error {
 		return fault.New("liveness_unknown", "%s run %d may still be alive on %s; nothing replaces it until that is known", t.Ref, current.Generation, current.Host).
 			WithNext("workspace", "reconcile")
 	}
+	if purpose == "nudge" && current.NeedsPiRecovery() {
+		var pending bool
+		if err := q.QueryRow(`SELECT wake_at IS NOT NULL FROM tasks WHERE id = ?`, t.ID).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return fault.New("wake_pending", "%s has pending owner input", t.Ref)
+		}
+	}
 	return nil
 }
 
@@ -406,7 +431,11 @@ func RecordExit(tx *store.Tx, r *Run, status int, session string) error {
 	if t.State != "running" && t.State != "waiting" {
 		return nil
 	}
-	if r.Purpose == "nudge" {
+	recovery, err := r.IsRecoveryRun(tx)
+	if err != nil {
+		return err
+	}
+	if recovery {
 		return Hold(tx, t, "no_report")
 	}
 	return nil
