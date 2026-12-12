@@ -376,6 +376,75 @@ func TestSkillsPrintGuidanceAsConfigured(t *testing.T) {
 	}
 }
 
+func TestDecisionGuidanceReachesEachRole(t *testing.T) {
+	for _, tc := range []struct {
+		skill, role string
+		guidance    []string
+	}{
+		{"main", "", []string{
+			"Leave routine decisions and troubleshooting with the delegated role",
+			"Coordinate cross-repository work",
+			"missing authority",
+			"obtain explicit approval",
+			"`shephrd task register-pr <task> <url-or-number>`",
+			"First registration after merge is owner-only",
+		}},
+		{"subdriver", "driver", []string{
+			"safe, reversible trade-offs",
+			"`shephrd task send <task> - --reply-to <seq>`",
+			"read-only inspection",
+			"host-key verification",
+			"no mutation was attempted",
+			"Do not replay an uncertain write",
+			"If a write may have occurred or a PR exists, inspect the ref and forge history",
+			"external draft on a child you own",
+			"`shephrd task register-pr <child> <url-or-number>`",
+			"`task verify` for a merged PR",
+			"what remains uncertain and what you recommend",
+		}},
+		{"worker", "worker", []string{
+			"Decide routine implementation details",
+			"check whether the original operation took effect",
+			"host-key verification",
+			"safe to repeat",
+			"send the evidence to your owner for reconciliation",
+			"Never replay an uncertain write",
+			"unless the brief separately authorizes it",
+			"`shephrd task register-pr <url-or-number>` from your current run",
+			"what remains uncertain and what you recommend",
+		}},
+	} {
+		t.Run(tc.skill, func(t *testing.T) {
+			env, _ := withHarness(t)
+			skill := env.OK("skill", tc.skill)["text"].(string)
+			wantGuidance := append(tc.guidance, "Never act as the user", "waive an explicit approval", "cannot clear an uncertain Shephrd write")
+			check := func(surface, text string) {
+				for _, want := range wantGuidance {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s missing %q", surface, want)
+					}
+				}
+			}
+			check("skill", skill)
+			if tc.role == "" {
+				return
+			}
+			if tc.role == "driver" {
+				env.Script(map[string][][]action{"t_1": {{{"report": []string{"result", "done"}}, {"report": []string{"note", "checkpoint"}}}}})
+			}
+			env.OK("task", "create", "--role", tc.role, "--repo", "api", "--objective", "Exercise the role guide")
+			env.OK("task", "start", "t_1")
+			env.WaitState("t_1", "done")
+			brief := callsFor(env, "t_1", 0)[0]["brief"].(string)
+			_, guidance, ok := strings.Cut(brief, "\n## Guidance\n\n")
+			if !ok || guidance != skill {
+				t.Error("generated brief did not deliver the same guidance as skill")
+			}
+			check("brief", guidance)
+		})
+	}
+}
+
 func TestLongSubDriverTurnIsWarnedOnce(t *testing.T) {
 	env, _ := withHarness(t)
 	env.AppendConfig("[timeouts]\nturn_budget = \"1ms\"")
