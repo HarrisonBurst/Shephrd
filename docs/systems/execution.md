@@ -156,6 +156,18 @@ The supervisor writes the harness exit record before it exits; it cannot report 
 
 Stopping sends a termination signal to the run's whole process group only while the recorded supervisor identity still proves ownership, waits a bounded grace period, then kills it. The run counts as stopped only once the host agent confirms no executable group member remains; on Linux, unreaped zombies alone do not block this confirmation. If ownership or the absence of live group members cannot be confirmed, the run is `unknown`; the task is held only from `running` or `waiting`, while a `done` or `closed` task remains in that state with an owner notification, and nothing that needs the run gone proceeds. A legacy PID-less unknown presentation run whose shell never execed the supervisor can be recovered only with explicit `task stop --abandon`, after the host confirms its durably recorded endpoint is absent and the run directory still exists without an exit record. The endpoint may be recovered from the run directory when the home store never received the launch response; if neither location has an endpoint, or the two disagree, abandonment is refused. Abandonment records the run exited but leaves the task and workspace held; it is not proof from an ordinary endpoint observation. A normal stop never removes the workspace.
 
+## Per-task execution status
+
+For presentation only, `task_state` maps stored `running` to `open` and preserves every other task state. A driver can remain open between turns. Independently, `execution_state` describes only that task's current run, for workers and drivers alike. A queued wake, report, or task state is not process evidence.
+
+- `idle`: no run yet, or a recorded exit (including revocation or completed stop). A fresh attempt can still point at the preceding attempt's exited run before launch.
+- `starting`: pending admission or legacy startup with `starting` liveness, or a live admitted supervisor awaiting readiness.
+- `running`: only a live, ready supervisor with recorded process identity and no stop request.
+- `stopping`: a stop has been requested during known startup or live execution, without recorded exit.
+- `unknown`: uncertain liveness, legacy live execution without readiness evidence, or inconsistent evidence, including a missing or stale run reference, wrong task, nonterminal run on another attempt, or contradictory launch and exit records. Uncertainty takes precedence over a stop request.
+
+Read the current attempt and latest run generation together from the store. This projection neither probes nor changes anything and never authorizes a replacement or proves exit for recovery.
+
 ## Reconciliation
 
 Interrupted effects, such as a crash between recording intent and creating a worktree, are classified by reconciliation:
