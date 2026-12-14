@@ -9,7 +9,9 @@ export default function(pi) {
     streamSimple(model, context) {
       const stream = createAssistantMessageEventStream();
       const input = JSON.stringify(context.messages);
-      appendFileSync("calls", input + "\n");
+      if ('SHEPHRD_MAIN_TOKEN' in process.env) throw Error('unexpected token');
+      const review = input.includes('Private advisory review only');
+      appendFileSync(process.env.HOME + (review ? '/private' : '/calls'), input + "\n");
       const last = context.messages.at(-1);
       const request = last.role === "user" ? JSON.stringify(last.content) : "";
       const message = {
@@ -21,13 +23,20 @@ export default function(pi) {
         stream.push({ type: "done", reason: message.stopReason, message });
         stream.end();
       }
-      if (request.includes("DelegatePair") || request.includes("What happened")) {
+      if (review) {
+        if (context.tools?.length || !input.includes('three timeouts') || !input.includes('Trace is optional')) throw Error('unexpected review');
+        message.content[0].text = '["partial","IndependentLogCount"]';
+      } else if (request.includes('DelegateThree')) {
+        message.stopReason = 'toolUse';
+        const command = "set -e; for n in 1 2 3; do shephrd task create --role driver --repo api --objective Investigate$n --acceptance 'Count timeouts. Trace is optional.'; shephrd task start t_$n; done";
+        message.content = [{ type: 'toolCall', id: 'three', name: 'bash', arguments: { command } }];
+      } else if (request.includes("DelegatePair") || request.includes("What happened")) {
         const command = request.includes("DelegatePair")
           ? "set -e; for n in 1 2; do shephrd task create --role driver --repo api --objective Review$n; shephrd task start t_$n; done"
-          : "shephrd task list && shephrd task show t_1 && shephrd inbox";
+          : "shephrd task list && shephrd task show t_1 && shephrd inbox && shephrd main decisions";
         message.stopReason = "toolUse";
         message.content = [{ type: "toolCall", id: request.includes("DelegatePair") ? "create" : "read", name: "bash", arguments: { command } }];
-      } else if (last.toolCallId === "create") {
+      } else if (last.toolCallId === "create" || request.includes('KeepChatting')) {
         message.content[0].text = "StreamingStart";
         stream.push({ type: "start", partial: message });
         stream.push({ type: "text_start", contentIndex: 0, partial: message });

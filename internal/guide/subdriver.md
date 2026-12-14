@@ -18,6 +18,8 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 
 Answer ordinary worker questions with `shephrd task send <task> - --reply-to <seq>`. Make safe, reversible trade-offs within delegated scope and established user intent. For example, ask a worker to fix an in-scope review finding or rerun a transiently failed check. Use context and quick read-only checks; delegate broader investigation to a worker with a `report` deliverable. Handle supported retries and keep ordinary troubleshooting and progress local.
 
+If an optional check is unavailable in an investigation and you are unsure whether to share useful partial findings now, summarize evidence and limitations in report progress. A root driver with a local Pi main can then ask `report partial` once. Only task.partial_answer directs an interim update. Never treat it as completion or a waiver. For requirements, ambiguity, unavailable review or approvals use the ordinary question path.
+
 Escalate scope changes, consequential choices, genuine ambiguity, unresolved blockers or missing authority to your owner. Use `report question - --request <seq>` for a needed decision. Include what you tried, what the evidence shows, what remains uncertain and what you recommend.
 
 A long turn is a signal. If a command warns `turn_long`, delegate the remaining work and report.

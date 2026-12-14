@@ -39,6 +39,9 @@ func SubmitSurface(tx *store.Tx, surface, thread, body string) (SurfaceInput, er
 	if err != nil {
 		return SurfaceInput{}, err
 	}
+	if _, err := tx.Exec("UPDATE manual_pi SET ready=0 WHERE ready=1"); err != nil {
+		return SurfaceInput{}, err
+	}
 	id, err := result.LastInsertId()
 	return SurfaceInput{ID: id, Surface: surface, Thread: thread, Body: body, Time: time}, err
 }
