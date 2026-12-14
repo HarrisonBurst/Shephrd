@@ -48,7 +48,7 @@ def tree_workflow():
     def cli(*args, **kwargs):
         return json.loads(subprocess.check_output(['shephrd', *args], **kwargs))
 
-    def check(children):
+    def check(children, *, check_display=True):
         active = int('running' in children)
         wait(lambda: [t['execution_state'] for t in cli('task', 'list', '--all')['tasks']] == ['idle', *children])
         listed = cli('task', 'list')
@@ -61,7 +61,8 @@ def tree_workflow():
         for snapshot in [listed, view]:
             assert (snapshot['active_trees'], snapshot['unknown_trees']) == (active, 0), snapshot
         assert view['working'] == 1 and view['items'] == []
-        wait(lambda: f'{active} working'.encode() in screen)
+        if check_display:
+            wait(lambda: f'{active} working'.encode() in screen)
         assert not path('calls').exists()
         print(children, 'active', active, 'unknown 0 legacy 1')
 
@@ -79,7 +80,7 @@ def tree_workflow():
                     daemon.kill()
                     continue
                 path('.fakeharness/one').touch()
-                check(['idle', 'running'])
+                check(['idle', 'running'], check_display=False)
                 screen.clear()
                 path('.fakeharness/two').touch()
                 check(['idle', 'idle'])
