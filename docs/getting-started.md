@@ -90,9 +90,23 @@ url = "https://example.internal/shephrd"
 secret_file = "/run/secrets/shephrd-webhook"   # mode 0600
 ```
 
-Webhook deliveries are signed in the Standard Webhooks style and remain compatible with plugins; they never ack. A main driver in Pi can install the [Pi inbox extension](#plugins) and call `shephrd_inbox_passive` once from the main-driver skill to request passive viewing, not follow-up turns. Keep the three inbox helper modules alongside the entry outside auto-discovery; load only `shephrd-inbox.ts`. Configure [viewer and display inputs](systems/notifications.md#passive-pi-presentation) separately. Without them use `shephrd inbox` manually. A new unmarked session remains unwatched.
+Webhook deliveries are signed in the Standard Webhooks style and remain compatible with plugins; they never ack.
 
-For cutover, quit the previous Pi process and stop any separate inbox wait first. Replace the entry and main skill together, never stack extensions. Legacy markers do not opt in. Use `/shephrd-inbox on` to enable the status line and F6 without a model turn. Use `/shephrd-inbox off` to return to manual handling on this branch, including after reload. To roll back versions, quit Pi first and restore only the prior entry and matching skill. Old marked sessions can resume automatic turns under that version. Check pending items before handling; never blindly repeat an answer or acknowledgement. Codex can use the generic inbox/watch commands; first-party turn delivery for Codex is not included.
+### Local Pi main
+
+Choose one mode. There is no automatic fallback:
+
+- **Ordinary local Pi:** without registration, delegate normally. Viewing alone never enables private review.
+- **Delegation with private review:** run `shephrd main interactive --manual` as the local main operator without registration. Keep one persistent supervised session. A competing launch invalidates review until restart. Existing authority and approvals still apply.
+- **Registered Pi:** after explicit Pi registration, `shephrd main interactive` requires an idle coordinator. Its TUI receives no coordinator credentials. Normal driver commands including delegation stay fenced.
+
+Both supervised modes require a foreground terminal on home, Pi on PATH, a [configured model and no Shephrd plugins](systems/coordination.md#local-pi-pinned-report-clarification). Pi extensions can still load in the foreground. Ask authorized main for status via `shephrd task list`, `shephrd task show <task>` and `shephrd inbox`. For recorded choices use [main decisions](systems/commands.md#surface-mailbox-substrate).
+
+Configure a [scoped viewer](systems/commands.md#identity-and-authorization) separately. A main driver in Pi can install the [Pi inbox extension](#plugins) and call `shephrd_inbox_passive` once from the main-driver skill to request passive viewing, not follow-up turns. Keep the three inbox helper modules alongside the entry outside auto-discovery; load only `shephrd-inbox.ts`. Configure [viewer and display inputs](systems/notifications.md#passive-pi-presentation) separately. Use `SHEPHRD_PI_PASSIVE_FILE` alongside local main authority. Without trusted display input, counters and explicit F6 still work but automatic previews do not. A new unmarked session remains unwatched.
+
+Offline tests with installed Pi exercise the extension loader and TUI, not live model behavior, personal extension combinations, real screen locking or cross-machine synchronization. Rollout requires separate approval and a rollback plan.
+
+For cutover, quit the previous Pi process and stop any separate inbox wait first. Replace the entry and main skill together, never stack extensions. Legacy markers do not opt in. Use `/shephrd-inbox on` to enable the status line and F6 without a model turn. Use `/shephrd-inbox off` to return to manual handling on this branch, including after reload. Only explicit `on` restores viewing. Turning viewing off does not stop private review. To roll back versions, quit Pi first and restore only the prior entry and matching skill. Old marked sessions can resume automatic turns under that version. Check pending items before handling; never blindly repeat an answer or acknowledgement. Codex can use the generic inbox/watch commands; first-party turn delivery for Codex is not included.
 
 ## Three machines
 
