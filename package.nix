@@ -24,7 +24,7 @@ buildGoModule {
       if [ -f plugins/$name/skill.md ]; then cp plugins/$name/skill.md $share/plugins/$name/; fi
     done
     mkdir -p $share/pi
-    cp plugins/pi/shephrd-inbox.ts $share/pi/
+    cp plugins/pi/shephrd-inbox.ts plugins/pi/inbox-ui.ts plugins/pi/inbox-client.ts plugins/pi/inbox-viewer.ts $share/pi/
   '';
 
   meta = {

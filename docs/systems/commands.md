@@ -55,7 +55,7 @@ Over SSH, the client sends one JSON object in the SSH command: `{"v":1,"argv":[.
 
 ## Responses
 
-- **Success:** one JSON object on stdout. Watch commands write JSON lines and accept `--after` to resume; `inbox wait` uses an item ID cursor and rescans pending unacknowledged items at or below that cursor on each connection. Idle watches print no line or heartbeat.
+- **Success:** one JSON object on stdout. Except for scoped viewer snapshots below, watch commands write JSON lines and accept `--after` to resume; `inbox wait` uses an item ID cursor and rescans pending unacknowledged items at or below that cursor on each connection. Idle watches print no line or heartbeat.
 - **Warnings:** a successful result may carry `warnings`, a list of `{kind, message}`, for conditions the caller should know about without failing, such as `daemon_not_running`.
 - **Failure:** one JSON object on stderr: `{"error":{"kind":"...","message":"...","next":[["shephrd","task","show","t_1"]]}}`. `next` lists exact commands that safely move forward, when there are any.
 - **Exit codes:**
@@ -73,7 +73,12 @@ All output is JSON. Help is the only text output and is rendered by the local bi
 | Run | `SHEPHRD_RUN_TOKEN` set by session execution | Token carried in the request. The worker host's key forces `shephrd serve --host <name>`, and a token is accepted only for a run started on that host. |
 | Plugin | `SHEPHRD_CALL_TOKEN` given to the plugin process by Shephrd | Fixed by the key's forced command: `shephrd serve --as plugin:<name>`. |
 | Operator | Local OS user on the home host, outside any run | Not through `serve`. A normal SSH login to the home host is a local session. |
+| Viewer | `SHEPHRD_VIEWER_FILE` on home | Dedicated restricted key forced to `shephrd serve --as viewer:<id>` |
 | Surface | Explicit local `--as surface:<name>` on the home host | Fixed by a separate key's forced command: `shephrd serve --as surface:<name>`. The request cannot supply `--as` or an identity token. |
+
+**Scoped viewer.** A viewer is bound to the `driver:main` notification feed at one home, including while the coordinator owns main. It is not a driver. Only the unimpersonated local operator manages credentials. Issue creates a fresh ID; local issuance exclusively creates a private 0600 bearer file at an absolute path in a trusted directory. Only its SHA-256 ID is registered. Set `SHEPHRD_VIEWER_FILE` just for local viewer commands. SSH issuance registers a separate ID, not a bearer: the operator must bind it to one distinct public key with `restrict,command=".../shephrd serve --as viewer:<id>"`; use a dedicated SSH home alias with verified host key, no connection sharing and only that identity. Never send a local credential remotely. As elsewhere the local OS account is trusted. No `--as`, mixed tokens, plugin dispatch, owner inbox, ACK, answer, approval or dismissal. After uncertain issuance list active IDs before reissuing. Rotate by revoking the old ID, removing the old file or authorized key, then issuing anew. Revocation is idempotent and checked on active watches, not just at connect.
+
+Viewer commands never read or forward stdin. A revision of `-` is literal, including over SSH. `inbox view` is also the health probe. Each success is one complete replacement JSON line following the [V1 projection](notifications.md#passive-inbox-projection-v1) (`{"version":1,"working":0,"items":[]}` when empty); watch sends immediately, on detected change (poll each second), and at least every 15 seconds when healthy. No cursor or deltas. Output already authorized and in flight cannot be recalled. On EOF, stale stream or transport failure, consider offline and reopen for a fresh snapshot. Stop on `viewer_denied` and check credentials. `inbox mark 42 read --rev r7` returns `{"id":42,"rev":"r7","read":true}`; the backend checks membership and exact current revision in the same transaction as authorization. Repeating a current mark is harmless; missing or unretained items return `not_found` and stale marks return `stale_revision` even with the same request key. No key replay cache for viewer operations; reconcile lost mark responses by viewing before any retry. No backend means `viewer_unavailable`, never empty success.
 
 A run token or call token present in the environment takes precedence, and `--as` is then refused, so neither a session nor a plugin can act as a driver or surface. Surface identities are not task owners and cannot invoke any non-surface command (including plugin subcommands, `inbox ack`, reads of task state, or admin commands); this check occurs before plugin dispatch or command parsing. Their SSH key must be distinct from any driver key. The local operator OS-account boundary remains trusted.
 
@@ -156,6 +161,8 @@ Each command's behavior is defined by the spec named in its row.
 | `workspace reconcile` | Classify interrupted effects on every host | [Execution](execution.md) |
 | `host list` | Hosts with reachability, version and installed providers | [Execution](execution.md) |
 | `report progress`, `notify`, `question`, `result`, `blocker`, `note` | A run reports on its own task; `notify` optionally accepts `--request <seq>` on a driver task without changing that request | [Notification](notifications.md) |
+| `inbox view [--watch]`, `inbox mark <id> read --rev <revision>` | Scoped viewer only, never operational handling | Scoped viewer below |
+| `inbox viewer issue local <path>`, `inbox viewer issue ssh`, `inbox viewer list`, `inbox viewer revoke <id>` | Home operator only | Scoped viewer below |
 | `inbox`, `inbox wait --after <item>`, `inbox ack <item>` | The owner reads or watches its pending items, then explicitly acknowledges handled ones | [Notification](notifications.md) |
 | `surface submit --thread <id> <text|->` | Surface-only bounded input, with the envelope `--key` as a surface-scoped retry key | [Surface mailbox](#surface-mailbox-substrate) |
 | `surface replies --thread <id> [--after <id>]`, `surface ack --thread <id> <cursor>` | Surface-only output page and durable acknowledgement for that surface/thread | [Surface mailbox](#surface-mailbox-substrate) |

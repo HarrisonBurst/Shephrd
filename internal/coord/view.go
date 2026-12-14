@@ -1,0 +1,115 @@
+package coord
+
+import (
+	"strconv"
+
+	"shephrd/internal/fault"
+	"shephrd/internal/store"
+)
+
+type InboxSnapshot struct {
+	Version int            `json:"version"`
+	Working int            `json:"working"`
+	Items   []Notification `json:"items"`
+}
+
+type Notification struct {
+	ID      int64  `json:"id"`
+	Rev     string `json:"rev"`
+	Kind    string `json:"kind"`
+	Task    string `json:"task"`
+	Summary string `json:"summary"`
+	Read    bool   `json:"read"`
+	Pending bool   `json:"pending"`
+	Open    bool   `json:"open"`
+	Created string `json:"created"`
+	Event   string `json:"event"`
+	Request int64  `json:"request,omitempty"`
+}
+
+func InboxView(q Querier, driver string) (InboxSnapshot, error) {
+	return inboxView(q, driver, nil)
+}
+
+func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
+	rows, err := q.Query(`WITH decisions AS (
+		SELECT i.id FROM inbox_items i JOIN events e ON e.seq = i.event JOIN tasks t ON t.id = i.task
+		WHERE i.driver = ?1 AND e.name = 'task.question' AND t.state != 'closed'
+		AND NOT EXISTS (SELECT 1 FROM events r WHERE r.task = i.task AND r.name = 'task.reply'
+			AND json_extract(r.data, '$.reply_to') = e.seq)
+	), recent AS (
+		SELECT id FROM inbox_items WHERE driver = ?1 AND state = 'acked' AND id NOT IN decisions
+		ORDER BY id DESC LIMIT 50
+	), retained AS (
+		SELECT id FROM inbox_items WHERE driver = ?1 AND state = 'pending'
+		UNION SELECT id FROM decisions UNION SELECT id FROM recent
+	), working AS (
+		SELECT COUNT(*) AS n FROM tasks WHERE driver = ?1 AND state = 'running'
+	)
+	SELECT working.n, COALESCE(i.id, 0), COALESCE(i.task, 0), COALESCE(i.event, 0),
+		COALESCE(i.state, ''), COALESCE(i.created_at, ''), COALESCE(i.read_rev, ''),
+		COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
+		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), '')
+	FROM working LEFT JOIN retained ON true LEFT JOIN inbox_items i ON i.id = retained.id
+	LEFT JOIN events e ON e.seq = i.event
+	LEFT JOIN events b ON e.name = 'task.state' AND b.seq = e.seq - 1 AND b.task = i.task AND b.name = 'task.blocker'
+	WHERE ?2 IS NULL OR i.id = ?2
+	ORDER BY i.id DESC`, driver, id)
+	if err != nil {
+		return InboxSnapshot{}, err
+	}
+	defer rows.Close()
+	view := InboxSnapshot{Version: 1, Items: []Notification{}}
+	for rows.Next() {
+		var item Notification
+		var task, seq int64
+		var state, readRev string
+		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &item.Open, &item.Event, &item.Request, &item.Summary); err != nil {
+			return InboxSnapshot{}, err
+		}
+		if item.ID == 0 {
+			continue
+		}
+		item.Task = TaskRef(task)
+		item.Pending = state == "pending"
+		item.Rev = "r" + strconv.FormatInt(seq, 10)
+		switch item.Event {
+		case "task.question":
+			item.Kind = "decision"
+			if !item.Open {
+				item.Rev += "-resolved"
+			}
+		case "task.result":
+			item.Kind = "result"
+		case "task.state", "run.liveness":
+			item.Kind = "blocker"
+		default:
+			item.Kind = "update"
+		}
+		if item.Summary == "" {
+			item.Summary = item.Event + ": " + item.Task
+		}
+		item.Read = readRev == item.Rev
+		view.Items = append(view.Items, item)
+	}
+	return view, rows.Err()
+}
+
+func MarkInboxRead(tx *store.Tx, driver string, id int64, rev string) error {
+	view, err := inboxView(tx, driver, &id)
+	if err != nil {
+		return err
+	}
+	if len(view.Items) == 0 {
+		return fault.New("not_found", "no visible inbox item %d", id)
+	}
+	item := view.Items[0]
+	if item.Rev != rev {
+		return fault.New("stale_revision", "inbox item %d has changed", id)
+	}
+	if item.Read {
+		return nil
+	}
+	_, err = tx.Exec(`UPDATE inbox_items SET read_rev = ? WHERE id = ? AND driver = ?`, rev, id, driver)
+	return err
+}

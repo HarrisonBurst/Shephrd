@@ -1,218 +1,431 @@
 import { strict as assert } from "node:assert";
-import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { test } from "node:test";
-import { createShephrdInbox, itemText } from "./shephrd-inbox.ts";
+import { setImmediate } from "node:timers/promises";
+import { createShephrdInbox, type InboxView } from "./inbox-client.ts";
 
-const item = (id: number) => ({
-  id,
-  task: "t_1",
-  title: "Build the feature",
-  task_state: "done",
-  event: { seq: 10 + id, name: "task.result", data: { body: "Both parts are built." } },
-  next: { read: ["shephrd", "task", "show", "t_1"], ack: ["shephrd", "inbox", "ack", String(id)] },
-});
+const item = {
+  id: 42, rev: "r7", kind: "decision", task: "t_1", summary: "Approve?", read: false,
+  pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
+};
+const snapshot = { version: 1, working: 1, items: [item] };
+const empty = { version: 1, working: 0, items: [] };
+const marker = { type: "custom", customType: "shephrd-inbox-passive", data: { enabled: true, sessionId: "s1" } };
 
-function harness(env: Record<string, string> = {}, entries: any[] = [], sessionId = "session-1") {
-  const handlers: Record<string, (event: any, ctx?: any) => Promise<void>> = {};
-  const tools: Record<string, any> = {};
-  const sent: string[] = [];
-  const spawned: string[][] = [];
-  const children: Array<EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill(): void }> = [];
-  const killed: number[] = [];
-  const pi = {
-    on: (name: string, handler: any) => (handlers[name] = handler),
-    registerTool: (tool: any) => (tools[tool.name] = tool),
-    appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
-    sendUserMessage: (text: string) => sent.push(text),
+function harness(env: Record<string, string> = {}, wired = true, integrated = false) {
+  const entries: unknown[] = [];
+  const handlers: Record<string, Function> = {};
+  const ctx = {
+    mode: "tui", hasUI: true,
+    sessionManager: { getSessionId: () => "s1", getBranch: () => entries },
   };
-  const deps = {
-    spawn: ((_cmd: string, args: string[]) => {
-      spawned.push(args);
-      const child = Object.assign(new EventEmitter(), {
-        stdout: new EventEmitter(), stderr: new EventEmitter(), kill() { killed.push(children.indexOf(child)); },
+  const streams: Array<{ lines: Readable; signal: AbortSignal }> = [];
+  const marks: unknown[] = [];
+  const views: Array<InboxView | undefined> = [];
+  const viewer = {
+    watch(signal: AbortSignal) {
+      const lines = new Readable({ objectMode: true, read() {} });
+      streams.push({ lines, signal });
+      return lines;
+    },
+    async markRead(id: number, rev: string, signal: AbortSignal): Promise<unknown> {
+      marks.push({ id, rev, signal });
+      return { id, rev, read: true };
+    },
+  };
+  let widget: any, overlay: any, shortcut: any;
+  const draft = Object.freeze({ text: "release", cursor: 4, scroll: 8, streaming: true });
+  const tui = { terminal: { rows: 24 }, requestRender() {} };
+  const locks = new Set<(value: boolean) => void>();
+  const preferences = new Map<number, "background">();
+  const presentation = {
+    helpers: {
+      matchesKey: (key: string, expected: string) => key === expected,
+      truncateToWidth: (s: string) => s,
+      wrapTextWithAnsi: (s: string) => [s],
+    },
+    preferences,
+    observeUnlocked(fn: (value: boolean) => void) {
+      locks.add(fn);
+      return () => locks.delete(fn);
+    },
+  };
+  Object.assign(ctx, { ui: {
+    notify() {},
+    setWidget(_: string, factory: any) { widget = factory?.(tui); },
+    custom(factory: any, options: any) {
+      assert.equal(options.overlay, true);
+      const keys = { matches: (key: string, name: string) => name === "tui.select." + key };
+      return new Promise<void>(resolve => {
+        overlay = factory(tui, {}, keys, () => { overlay = undefined; resolve(); });
       });
-      children.push(child);
-      return child;
-    }) as any,
-    shephrd: "shephrd",
-    env,
+    },
+  } });
+  let tool: any, command: any;
+  const tools: any[] = [];
+  const pi = {
+    registerShortcut(key: string, options: any) {
+      assert.equal(key, "f6");
+      assert.equal(shortcut, undefined);
+      shortcut = options.handler;
+    },
+    on: (name: string, fn: Function) => handlers[name] = fn,
+    appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
+    getAllTools: () => tools,
+    registerCommand: (_: string, def: any) => command = def.handler,
+    registerTool: (def: any) => tool = def,
+    sendMessage: () => views.push(undefined),
+    sendUserMessage: () => views.push(undefined),
   };
-  createShephrdInbox(deps)(pi as any);
-  const ctx = { mode: "tui", ui: { notify() {} }, sessionManager: { getBranch: () => entries, getSessionId: () => sessionId } };
-  const arm = async () => tools.shephrd_inbox_watch.execute("call", {}, undefined, undefined, ctx);
-  return { handlers, tools, entries, arm, sent, spawned, children, killed, ctx };
+  createShephrdInbox(integrated ? { env, viewer, presentation } : wired ? { env, viewer, publish: view => views.push(view) } : undefined)(pi as any);
+  const start = (reason = "startup") => handlers.session_start?.({ reason }, ctx);
+  const stop = () => handlers.session_shutdown?.({}, ctx);
+  const arm = async (context = ctx) => (await tool.execute("call", {}, undefined, undefined, context)).content[0].text;
+  const send = async (value: unknown, index = streams.length - 1) => {
+    streams[index].lines.push(JSON.stringify(value));
+    await setImmediate();
+  };
+  return { tools, command, ctx, entries, handlers, viewer, streams, marks, views, tool, start, stop, arm, send,
+    locks, preferences, draft, focus: () => overlay ?? draft, open: (context = ctx) => void shortcut(context),
+    unlock: (value = true) => locks.forEach(fn => fn(value)), status: () => widget?.render(120)[0],
+    press: (key: string) => overlay.handleInput(key), list: () => overlay.render(120).join("\n"),
+  };
 }
 
-async function turn(h: ReturnType<typeof harness>, text: string) {
-  await h.handlers.message_start({ message: { role: "user", content: [{ type: "text", text }] } });
-  await h.handlers.agent_settled({});
-}
+const completion = { ...item, id: 7, open: false, kind: "result", event: "task.result", milestone: "completion", summary: "Done" };
 
-test("includes the title, ID and exact read and ack commands", () => {
-  const text = itemText(item(1));
-  assert.match(text, /on Build the feature,/);
-  assert.match(text, /Shephrd inbox item 1/);
-  assert.match(text, /task show t_1/);
-  assert.match(text, /inbox ack 1/);
-});
-
-test("falls back to the task ID when the title is empty", () => {
-  assert.match(itemText({ ...item(1), title: "" }), /on t_1,/);
-});
-
-test("keeps the full bounded report body in the turn", () => {
-  const body = "x".repeat(5000);
-  const longItem = { ...item(1), event: { ...item(1).event, data: { body } } };
-  assert.ok(itemText(longItem).includes(body));
-});
-
-test("delivers real items sequentially without automatically acknowledging", async () => {
+test("legacy markers and tools cannot select the passive watcher", async () => {
   const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+  h.entries.push({ ...marker, customType: "shephrd-inbox-watch" });
+  h.start();
+  assert.equal(h.streams.length, 0);
+  assert.equal(h.tool.name, "shephrd_inbox_passive");
+  h.tools.push({ name: "shephrd_inbox_watch" });
+  assert.match(await h.arm(), /unavailable/);
+  h.entries.push(marker);
+  h.start("reload");
+  await h.command("on", h.ctx);
+  assert.equal(h.streams.length, 0);
+});
+
+test("off survives reload and tool calls; explicit on resumes once", async () => {
+  const h = harness({}, true, true);
+  h.start();
   await h.arm();
-  assert.deepEqual(h.spawned[0], ["inbox", "wait", "--after", "0"]);
-  h.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n" + JSON.stringify(item(2)) + "\n");
-  assert.deepEqual(h.sent, [itemText(item(1))]);
-  await turn(h, h.sent[0]);
-  assert.deepEqual(h.sent, [itemText(item(1)), itemText(item(2))]);
-  await turn(h, h.sent[1]);
-  assert.deepEqual(h.spawned, [["inbox", "wait", "--after", "0"]]);
-  await h.handlers.session_shutdown({});
-});
-
-test("a completed but unhandled turn leaves its item pending", async () => {
-  const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+  await h.send(snapshot);
+  h.open();
+  await h.command("off", h.ctx);
+  assert.ok(h.streams[0].signal.aborted);
+  assert.equal(h.status(), undefined);
+  assert.equal(h.focus(), h.draft);
+  h.stop();
+  h.start("reload");
+  assert.match(await h.arm(), /switched off/);
+  assert.equal(h.streams.length, 1);
+  await h.command("on", h.ctx);
   await h.arm();
-  h.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  await turn(h, h.sent[0]);
-  assert.equal(h.sent.length, 1);
-  await h.handlers.session_shutdown({});
+  assert.equal(h.streams.length, 2);
+  assert.deepEqual(h.marks, []);
+  h.stop();
 });
 
-test("an item not acknowledged, including after a failed ack, is rescanned on restart", async () => {
-  const first = harness();
-  await first.handlers.session_start({}, first.ctx);
-  await first.arm();
-  first.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  await first.handlers.session_shutdown({});
-  const second = harness();
-  await second.handlers.session_start({}, second.ctx);
-  await second.arm();
-  assert.deepEqual(second.spawned[0], ["inbox", "wait", "--after", "0"]);
-  second.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  assert.deepEqual(second.sent, [itemText(item(1))]);
-  await second.handlers.session_shutdown({});
-});
-
-test("same extension instance rescans an unacknowledged item after session switch", async () => {
-  const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+test("opted-in streaming TUI uses policy, preserves draft and keeps notifications out of context", async () => {
+  const h = harness({}, true, true);
+  h.start();
+  h.open();
+  assert.equal(h.streams.length, 0);
   await h.arm();
-  h.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  await h.handlers.session_shutdown({});
-  await h.handlers.session_start({ reason: "resume" }, h.ctx);
-  assert.deepEqual(h.killed, [0]);
-  assert.deepEqual(h.spawned[1], ["inbox", "wait", "--after", "0"]);
-  h.children[1].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  assert.deepEqual(h.sent, [itemText(item(1)), itemText(item(1))]);
-  await h.handlers.session_shutdown({});
+  h.open();
+  assert.equal(h.focus(), h.draft);
+  await h.send(empty);
+  h.unlock();
+  h.preferences.set(3, "background");
+  await h.send({ ...snapshot, items: [completion] });
+  assert.match(h.status(), /1 unread/);
+  h.preferences.clear();
+  await h.send({ ...snapshot, items: [{ ...completion, rev: "r8" }, item] });
+  assert.match(h.status(), /1 awaiting you.*Done/);
+  assert.equal(h.focus(), h.draft);
+  h.open();
+  assert.match(h.list(), /Decisions.*Approve.*Unread.*Done/s);
+  h.press("cancel");
+  assert.equal(h.focus(), h.draft);
+  h.open();
+  const old = h.focus();
+  h.unlock(false);
+  assert.deepEqual(old.render(120), []);
+  assert.doesNotMatch(h.status(), /Done/);
+  await h.send({ ...snapshot, items: [completion] });
+  assert.doesNotMatch(h.status(), /Done/);
+  h.open();
+  assert.equal(h.focus(), h.draft);
+  assert.deepEqual(h.entries, [marker]);
+  assert.deepEqual(h.views, []);
+  assert.deepEqual(h.marks, []);
+  assert.deepEqual(Object.keys(h.handlers).sort(), ["session_shutdown", "session_start", "session_tree"]);
+  h.stop();
+  assert.equal(h.locks.size, 0);
 });
 
-test("stale watcher output cannot enter a newly bound session", async () => {
-  const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+test("locks before authentication and offline survive reconnect, expiry and stale callbacks", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness({}, true, true);
+  h.start();
   await h.arm();
-  h.children[0].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  await h.handlers.session_start({ reason: "reload" }, h.ctx);
-  assert.deepEqual(h.killed, [0]);
-  h.children[0].stdout.emit("data", JSON.stringify(item(2)) + "\n");
-  h.children[0].emit("close", 255);
-  assert.deepEqual(h.sent, [itemText(item(1))]);
-  assert.deepEqual(h.spawned[1], ["inbox", "wait", "--after", "0"]);
-  h.children[1].stdout.emit("data", JSON.stringify(item(1)) + "\n");
-  assert.deepEqual(h.sent, [itemText(item(1)), itemText(item(1))]);
-  await h.handlers.session_shutdown({});
+  h.unlock(false);
+  await h.send(snapshot);
+  h.open();
+  assert.equal(h.focus(), h.draft);
+  h.unlock();
+  h.open();
+  h.list();
+  const old = h.focus();
+  h.streams[0].lines.push(null);
+  await setImmediate();
+  h.unlock(false);
+  t.mock.timers.tick(4000);
+  await h.send(snapshot);
+  h.open();
+  assert.equal(h.focus(), h.draft);
+  const [late] = h.locks;
+  h.start("reload");
+  late(true);
+  await h.send(snapshot);
+  h.open();
+  assert.equal(h.focus(), h.draft);
+  h.unlock();
+  old.handleInput("confirm");
+  assert.deepEqual(h.marks, []);
+  h.stop();
 });
 
-test("reconnect rescans pending IDs and deduplicates within a session", async () => {
-  const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+test("only rendered revisions reach home; read approvals stay open until replaced", async () => {
+  const h = harness({}, true, true);
+  h.entries.push(marker);
+  h.start("resume");
+  await h.send(snapshot);
+  h.unlock();
+  h.open();
+  h.list();
+  const revised = { ...item, rev: "r8", pending: false, recommendation: "Wait" };
+  await h.send({ ...snapshot, items: [revised] });
+  h.press("r");
+  h.press("confirm");
+  assert.deepEqual(h.marks, []);
+  assert.match(h.list(), /new/);
+  h.press("confirm");
+  assert.match(h.list(), /Recommendation: Wait/);
+  h.press("cancel");
+  await setImmediate();
+  assert.match(h.list(), /new/);
+  await h.send({ ...snapshot, items: [{ ...revised, read: true }, completion] });
+  assert.match(h.list(), /Decisions.*read.*Approve/s);
+  h.press("down");
+  h.press("r");
+  h.list();
+  h.press("r");
+  const signal = h.streams[0].signal;
+  assert.deepEqual(h.marks, [{ id: 42, rev: "r8", signal }, { id: 7, rev: "r7", signal }]);
+  await h.send(empty);
+  assert.match(h.list(), /Inbox empty/);
+  h.stop();
+});
+
+test("failed receipts, reconnect and reload never replay a mark or restore stale UI", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness({}, true, true);
+  h.start();
   await h.arm();
-  h.children[0].stdout.emit("data", JSON.stringify(item(5)) + "\n");
-  h.children[0].emit("close", 255);
-  await new Promise(resolve => setTimeout(resolve, 1100));
-  assert.deepEqual(h.spawned[1], ["inbox", "wait", "--after", "5"]);
-  h.children[1].stdout.emit("data", JSON.stringify(item(5)) + "\n" + JSON.stringify(item(6)) + "\n");
-  assert.equal(h.sent.length, 1);
-  await turn(h, h.sent[0]);
-  assert.equal(h.sent.length, 2);
-  await h.handlers.session_shutdown({});
+  await h.send(snapshot);
+  h.unlock();
+  h.open();
+  const old = h.focus();
+  let calls = 0;
+  h.viewer.markRead = async () => ++calls === 1 ? { error: "stale_revision" } : { id: 42, rev: "bad", read: true };
+  for (let i = 0; i < 2; i++) {
+    h.list();
+    h.press("r");
+    await setImmediate();
+    assert.match(h.list(), /new/);
+  }
+  h.streams[0].lines.push(null);
+  await setImmediate();
+  assert.equal(h.focus(), h.draft);
+  assert.equal(h.status(), undefined);
+  t.mock.timers.tick(1000);
+  await h.send({ ...snapshot, items: [completion] });
+  h.unlock();
+  assert.match(h.status(), /0 awaiting you.*1 unread/);
+  h.open();
+  assert.doesNotMatch(h.list(), /Approve/);
+  const pending = Promise.withResolvers<unknown>();
+  h.viewer.markRead = () => { calls++; return pending.promise; };
+  h.press("r");
+  h.start("reload");
+  assert.ok(h.streams[1].signal.aborted);
+  pending.resolve({ id: 7, rev: "r7", read: true });
+  await h.send(snapshot);
+  h.unlock();
+  old.handleInput("r");
+  await h.send(empty, 1);
+  assert.match(h.status(), /1 awaiting you/);
+  assert.equal(calls, 3);
+  h.stop();
+  assert.equal(h.locks.size, 0);
 });
 
-test("idle and reconnect do not inject empty turns", async () => {
+test("passive snapshots replace all state without messages, context hooks or receipt writes", async () => {
   const h = harness();
-  await h.handlers.session_start({}, h.ctx);
+  h.start();
+  assert.equal(h.streams.length, 0);
   await h.arm();
-  h.children[0].stdout.emit("data", "\n  \n");
-  h.children[0].emit("close", 255);
-  await new Promise(resolve => setTimeout(resolve, 1100));
-  assert.deepEqual(h.sent, []);
-  await h.handlers.session_shutdown({});
+  assert.match(await h.arm(), /already/);
+  assert.equal(h.streams.length, 1);
+  assert.deepEqual(Object.keys(h.handlers).sort(), ["session_shutdown", "session_start", "session_tree"]);
+  await h.send(snapshot);
+  await h.send(empty);
+  assert.deepEqual(h.views.map(v => v?.snapshot), [snapshot, empty]);
+  assert.deepEqual(h.views.map(v => v?.baseline), [true, false]);
+  assert.deepEqual(h.entries, [marker]);
+  assert.deepEqual(h.marks, []);
+  h.stop();
 });
 
-test("an unmarked Pi session stays unwatched until the tool is called", async () => {
+test("only explicit current revisions can be marked; wait for the home snapshot", async () => {
   const h = harness();
-  await h.handlers.session_start({ reason: "startup" }, h.ctx);
-  assert.equal(h.spawned.length, 0);
+  h.start();
+  await h.arm();
+  await h.send(snapshot);
+  const view = h.views[0]!;
+  assert.equal(await view.markRead(41, "r7"), false);
+  assert.equal(await view.markRead(42, "r6"), false);
+  assert.equal(await view.markRead(42, "r7"), true);
+  assert.deepEqual(view.snapshot, snapshot);
+  await h.send({ ...snapshot, items: [{ ...item, read: true, pending: false, request: undefined }] });
+  assert.equal(h.views[1]!.snapshot.items[0].open, true);
+  await h.send({ ...snapshot, items: [{ ...item, rev: "r8" }] });
+  assert.equal(await view.markRead(42, "r7"), false);
+  assert.deepEqual(h.marks, [{ id: 42, rev: "r7", signal: h.streams[0].signal }]);
+  h.viewer.markRead = async () => { throw Error("offline"); };
+  assert.equal(await h.views[2]!.markRead(42, "r8"), false);
+  assert.equal(h.views[2]!.snapshot.items[0].read, false);
+  h.stop();
+});
+
+test("mark errors and mismatched receipts never succeed or trigger retries", async () => {
+  const h = harness();
+  h.entries.push(marker);
+  h.start();
+  await h.send(snapshot);
+  const receipt = { id: 42, rev: "r7", read: true };
+  for (const result of [true, { error: "stale_revision" }, { error: "not_found" },
+    { ...receipt, id: 1 }, { ...receipt, rev: "r8" }, { ...receipt, read: false }]) {
+    let calls = 0;
+    h.viewer.markRead = async () => { calls++; return result; };
+    assert.equal(await h.views[0]!.markRead(42, "r7"), false);
+    assert.equal(calls, 1);
+  }
+  h.stop();
+});
+
+test("EOF clears the view, reconnect starts fresh and shutdown cancels retry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  h.entries.push(marker);
+  h.start("resume");
+  await h.send(snapshot);
+  h.streams[0].lines.push(null);
+  await setImmediate();
+  assert.equal(h.views.at(-1), undefined);
+  t.mock.timers.tick(1000);
+  await h.send(snapshot);
+  assert.equal(h.views.at(-1)?.baseline, true);
+  assert.equal(await h.views[0]!.markRead(42, "r7"), false);
+  h.streams[1].lines.destroy(Error("disconnect"));
+  await setImmediate();
+  h.stop();
+  t.mock.timers.tick(5000);
+  assert.equal(h.streams.length, 2);
+});
+
+test("malformed, incompatible, duplicate or incomplete input fails closed", async () => {
+  const invalid = [{ options: [null] }, { detail: {} }, { milestone: true }, { urgent: 1 }, { recommendation: [] }, { kind: "other" }, { pending: null }, { open: 1 }, { event: "" },
+    { request: 1.5 }, { created: "2026-02-30T12:00:00Z" }, { created: "2026-01-01" }];
+  for (const value of ["{", { ...snapshot, version: 2 }, { version: 1 }, { ...snapshot, working: -1 },
+    ...invalid.map(fields => ({ ...snapshot, items: [{ ...item, ...fields }] })),
+    { ...snapshot, items: [item, item] }, { ...snapshot, items: [item, { ...item, id: 1, rev: "" }] }]) {
+    const h = harness();
+    h.entries.push(marker);
+    h.start();
+    await h.send(snapshot);
+    h.streams[0].lines.push(typeof value === "string" ? value : JSON.stringify(value));
+    await setImmediate();
+    assert.equal(h.streams[0].signal.aborted, true);
+    assert.equal(h.views.at(-1), undefined);
+    h.stop();
+  }
+});
+
+test("reload fences late data and pending marks; tree and fork cannot inherit opt-in", async () => {
+  const h = harness();
+  h.entries.push(marker);
+  h.start();
+  await h.send(snapshot);
+  const pending = Promise.withResolvers<unknown>();
+  h.viewer.markRead = () => pending.promise;
+  const mark = h.views[0]!.markRead(42, "r7");
+  h.start("reload");
+  assert.ok(h.streams[0].signal.aborted);
+  pending.resolve({ id: 42, rev: "r7", read: true });
+  assert.equal(await mark, false);
+  await h.send(snapshot, 0);
+  assert.equal(h.views.at(-1), undefined);
+  await h.send(snapshot);
+  assert.deepEqual(h.views.at(-1)?.snapshot, snapshot);
+  h.entries.pop();
+  h.handlers.session_tree({}, h.ctx);
+  assert.ok(h.streams[1].signal.aborted);
+  h.entries.push(marker);
+  h.ctx.sessionManager.getSessionId = () => "s2";
+  h.start("fork");
+  assert.equal(h.streams.length, 2);
+  h.stop();
+  assert.match(await h.arm(), /unavailable/);
+  assert.deepEqual(h.entries, [marker]);
+});
+
+test("unmarked or stale contexts cannot publish or arm a replacement session", async () => {
+  const h = harness();
+  h.entries.push(marker);
+  h.start();
+  h.entries.pop();
+  await h.send(snapshot);
+  assert.ok(h.streams[0].signal.aborted);
+  assert.deepEqual(h.views, [undefined]);
+  const old = { ...h.ctx };
+  h.ctx.sessionManager = { ...old.sessionManager, getSessionId: () => "s2" };
+  h.start("new");
+  assert.match(await h.arm(old), /unavailable/);
   assert.deepEqual(h.entries, []);
-  await h.arm();
-  assert.deepEqual(h.spawned, [["inbox", "wait", "--after", "0"]]);
-  assert.deepEqual(h.entries, [{ type: "custom", customType: "shephrd-inbox-watch", data: { sessionId: "session-1" } }]);
-  await h.handlers.session_shutdown({});
 });
 
-test("double invocation stays on without restarting or adding markers", async () => {
-  const h = harness();
-  await h.handlers.session_start({}, h.ctx);
-  await h.arm();
-  const result = await h.arm();
-  assert.match(result.content[0].text, /already active/);
-  assert.equal(h.spawned.length, 1);
-  assert.equal(h.entries.length, 1);
-  await h.handlers.session_shutdown({});
-});
-
-test("a marked session re-arms on reload and resume, but a new session does not", async () => {
-  const first = harness();
-  await first.handlers.session_start({}, first.ctx);
-  await first.arm();
-  await first.handlers.session_shutdown({});
-  const resumed = harness({}, first.entries);
-  await resumed.handlers.session_start({ reason: "resume" }, resumed.ctx);
-  assert.deepEqual(resumed.spawned, [["inbox", "wait", "--after", "0"]]);
-  await resumed.handlers.session_shutdown({});
-  const fork = harness({}, first.entries, "session-2");
-  await fork.handlers.session_start({ reason: "fork" }, fork.ctx);
-  assert.equal(fork.spawned.length, 0);
-  const fresh = harness();
-  await fresh.handlers.session_start({ reason: "new" }, fresh.ctx);
-  assert.equal(fresh.spawned.length, 0);
-});
-
-test("print mode refuses the tool and does not mark the session", async () => {
-  const h = harness();
-  const ctx = { ...h.ctx, mode: "print" };
-  await h.handlers.session_start({}, ctx);
-  const result = await h.tools.shephrd_inbox_watch.execute("call", {}, undefined, undefined, ctx);
-  assert.match(result.content[0].text, /unavailable/);
-  assert.equal(h.spawned.length, 0);
-  assert.deepEqual(h.entries, []);
-});
-
-test("a Shephrd run has no tool and never watches even with a marker", async () => {
-  const h = harness({ SHEPHRD_RUN_TOKEN: "token" }, [{ type: "custom", customType: "shephrd-inbox-watch", data: { sessionId: "session-1" } }]);
-  assert.deepEqual(h.tools, {});
-  await h.handlers.session_start({}, h.ctx);
-  assert.equal(h.spawned.length, 0);
+test("no adapter, task run, missing UI or non-TUI mode cannot start the watch", async () => {
+  const run = harness({ SHEPHRD_RUN_TOKEN: "token" });
+  run.entries.push(marker);
+  run.start();
+  assert.equal(run.tool, undefined);
+  assert.equal(run.streams.length, 0);
+  for (const mode of ["rpc", "json", "print", "tui"]) {
+    const h = harness();
+    h.ctx.mode = mode;
+    h.ctx.hasUI = mode !== "tui";
+    h.start();
+    assert.match(await h.arm(), /unavailable/);
+    assert.deepEqual(h.entries, []);
+    assert.equal(h.streams.length, 0);
+  }
+  const offline = harness({}, false);
+  offline.start();
+  if (offline.tool) assert.match(await offline.arm(), /shephrd inbox/);
+  assert.deepEqual(offline.entries, []);
 });

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "working": 1,
+  "items": [
+    {"id": 42, "rev": "r107", "kind": "decision", "task": "t_1", "summary": "Approve publication?", "read": true, "pending": false, "open": true, "created": "2026-12-12T12:00:00.000000000Z", "event": "task.question", "request": 3},
+    {"id": 41, "rev": "r105", "kind": "result", "task": "t_2", "summary": "SSH verified on ports 22 and 443.", "read": false, "pending": true, "open": false, "created": "2026-12-12T11:59:00.000000000Z", "event": "task.result", "request": 9},
+    {"id": 40, "rev": "r103", "kind": "blocker", "task": "t_3", "summary": "Build host unavailable.", "read": false, "pending": false, "open": false, "created": "2026-12-12T11:58:00.000000000Z", "event": "task.state"},
+    {"id": 39, "rev": "r101", "kind": "update", "task": "t_1", "summary": "Review completed.", "read": true, "pending": true, "open": false, "created": "2026-12-12T11:57:00.000000000Z", "event": "task.notify", "request": 3}
+  ]
+}

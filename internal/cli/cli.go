@@ -49,6 +49,10 @@ type Response struct {
 }
 
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv config.Getenv) int {
+	localViewer := getenv(viewerFile) != ""
+	if localViewer && !viewerRequest(args) {
+		return writeError(stderr, viewerDenied())
+	}
 	switch {
 	case len(args) == 2 && args[0] == "_run":
 		return execution.Supervise(args[1])
@@ -77,7 +81,13 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		key = uuid.NewString()
 	}
 	req := Request{V: Protocol, Argv: argv, Key: key, RunToken: getenv("SHEPHRD_RUN_TOKEN"), CallToken: getenv("SHEPHRD_CALL_TOKEN"), MainToken: getenv("SHEPHRD_MAIN_TOKEN"), Stdin: stdin}
+	if viewerRequest(argv) && (hasToken(req) || as != "") {
+		return writeError(stderr, viewerDenied())
+	}
 	if cfg, err := config.Load(getenv); err == nil && cfg.Home != "" && len(argv) > 0 && argv[0] != "init" && argv[0] != "version" {
+		if localViewer {
+			return writeError(stderr, viewerDenied())
+		}
 		return forward(ctx, &cfg, req, as, stdin, stdout, stderr, getenv)
 	}
 	return Run(ctx, Origin{Local: true, As: as}, req, getenv, stdout, stderr)
@@ -114,6 +124,9 @@ func Dispatch(ctx context.Context, origin Origin, req Request, getenv config.Get
 	}
 	a := &app{ctx: ctx, origin: origin, req: req, getenv: getenv, stream: stream}
 	defer a.close()
+	if getenv(viewerFile) != "" || strings.HasPrefix(origin.As, "viewer:") || viewerRequest(req.Argv) {
+		return a.viewer(inboxFeed{})
+	}
 	if req.MainToken != "" && (!origin.Local || req.RunToken != "" || req.CallToken != "" || origin.As != "") {
 		return Response{}, fault.New("invalid_token", "a coordinator token is local and exclusive")
 	}
@@ -131,7 +144,7 @@ func Dispatch(ctx context.Context, origin Origin, req Request, getenv config.Get
 			if err != nil {
 				return Response{}, err
 			}
-			operatorCommand := origin.Local && req.MainToken == "" && origin.As == "" && len(req.Argv) > 0 && (req.Argv[0] == "main" || req.Argv[0] == "daemon")
+			operatorCommand := origin.Local && req.MainToken == "" && origin.As == "" && len(req.Argv) > 0 && (req.Argv[0] == "main" || req.Argv[0] == "daemon" || len(req.Argv) > 1 && req.Argv[0] == "inbox" && req.Argv[1] == "viewer")
 			if !allowed && !operatorCommand {
 				return Response{}, fault.New("coordinator_owned", "driver:main is owned by the home-host coordinator")
 			}
