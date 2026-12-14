@@ -51,7 +51,7 @@ func visitStatuses(q Querier, where, arg string, visit func(id, root int64, stat
 		COALESCE(r.pid, 0), COALESCE(r.start_time, ''), COALESCE(r.stop_reason, ''),
 		COALESCE(r.exited_at, ''), r.exit_status IS NOT NULL
 		FROM tasks t LEFT JOIN attempts a ON a.task = t.id AND a.n = t.attempt
-		LEFT JOIN runs r ON r.task = t.id AND r.generation = (SELECT MAX(generation) FROM runs WHERE task = t.id)
+		LEFT JOIN runs r ON r.id = (SELECT id FROM runs WHERE task = t.id ORDER BY generation DESC LIMIT 1)
 		WHERE `+where, arg)
 	if err != nil {
 		return err
