@@ -44,6 +44,9 @@ func TestForegroundRetrievalIsReadOnly(t *testing.T) {
 		if items := env.OK("inbox")["items"].([]any); len(items) != 2 || !strings.Contains(fmt.Sprint(items), "Approve publication?") {
 			t.Fatal(items)
 		}
+		if decisions := env.OK("main", "decisions")["items"].([]any); len(decisions) != 0 {
+			t.Fatal(decisions)
+		}
 	}
 	if version() != before {
 		t.Fatal("retrieval committed a database change")

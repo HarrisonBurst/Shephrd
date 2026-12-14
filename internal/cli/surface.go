@@ -101,6 +101,46 @@ func surfaceCommand(a *app) *cobra.Command {
 	return cmd
 }
 
+func (a *app) reviewCandidates(_ *cobra.Command, _ []string) (any, error) {
+	denied := fault.New("main_required", "requires manual main on the local home")
+	if !a.origin.Local || a.origin.As != "" || a.req.RunToken != "" || a.req.CallToken != "" || a.req.MainToken != "" || a.getenv(viewerFile) != "" {
+		return nil, denied
+	}
+	caller, err := a.identity()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := a.config()
+	if err != nil {
+		return nil, err
+	}
+	if !caller.Operator || caller.String() != "driver:main" || cfg.Home != "" || len(cfg.Plugins) != 0 {
+		return nil, denied
+	}
+	db, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	items := []map[string]string{}
+	err = db.Write(a.ctx, func(tx *store.Tx) error {
+		query := `SELECT 't_'||t.id,json_extract(e.data,'$.body'),CASE WHEN e.name='task.partial' AND p.choice='pin' THEN 'partial' ELSE p.choice END,p.reason,p.action,p.recorded FROM pin_reviews p JOIN tasks t ON t.id=p.task JOIN events e ON e.seq=p.event WHERE t.driver=? AND p.choice!='' ORDER BY p.event DESC LIMIT 100`
+		rows, err := tx.Query(query, caller.String())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var task, intent, choice, reason, action, recorded string
+			if err := rows.Scan(&task, &intent, &choice, &reason, &action, &recorded); err != nil {
+				return err
+			}
+			items = append(items, map[string]string{"task": task, "intent": intent, "choice": choice, "reason": reason, "action": action, "recorded": recorded})
+		}
+		return rows.Err()
+	})
+	return map[string]any{"items": items}, err
+}
+
 func mainMailboxCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "main", Short: "Operate the home-host main coordinator and its mailbox"}
 	start := &cobra.Command{Use: "start", Args: cobra.NoArgs}
@@ -117,6 +157,25 @@ func mainMailboxCommand(a *app) *cobra.Command {
 			return nil, err
 		}
 		return maincoord.Start(a.ctx, db, cfg)
+	})
+	interactive := &cobra.Command{Use: "interactive", Short: "Resume the trusted local Pi main in this terminal", Args: cobra.NoArgs}
+	manual := interactive.Flags().Bool("manual", false, "Use the unregistered local manual main for private reviews")
+	interactive.RunE = a.run(func(*cobra.Command, []string) (any, error) {
+		if err := a.requireOperator(); err != nil {
+			return nil, err
+		}
+		cfg, err := a.config()
+		if err != nil {
+			return nil, err
+		}
+		db, err := a.store()
+		if err != nil {
+			return nil, err
+		}
+		if *manual && (!a.origin.Local || a.origin.As != "" || a.req.RunToken != "" || a.req.MainToken != "" || a.req.CallToken != "") {
+			return nil, fault.New("operator_only", "manual Pi requires the local operator")
+		}
+		return maincoord.Interactive(a.ctx, db, cfg, a.getenv, a.req.Stdin, a.stream, *manual)
 	})
 	status := &cobra.Command{Use: "status", Args: cobra.NoArgs}
 	status.RunE = a.run(func(*cobra.Command, []string) (any, error) {
@@ -154,7 +213,11 @@ func mainMailboxCommand(a *app) *cobra.Command {
 		if err != nil {
 			return nil, err
 		}
-		return maincoord.Recover(a.ctx, db, evidence)
+		cfg, err := a.config()
+		if err != nil {
+			return nil, err
+		}
+		return maincoord.Recover(a.ctx, db, cfg, evidence)
 	})
 	pending := &cobra.Command{Use: "pending", Args: cobra.NoArgs}
 	var after int64
@@ -197,9 +260,14 @@ func mainMailboxCommand(a *app) *cobra.Command {
 			if err == nil && (state.State == "starting" || state.State == "running") {
 				return nil, fault.New("turn_active", "cannot reply while the coordinator turn is active")
 			}
+			if state.PiModel != "" {
+				if _, err := tx.Exec("UPDATE main_coordinator SET ready=0,interactive_snapshot='' WHERE id=1"); err != nil {
+					return nil, err
+				}
+			}
 			return coord.ReplySurface(tx, id, body)
 		})
 	})
-	cmd.AddCommand(pending, reply, start, status, recoverCmd)
+	cmd.AddCommand(pending, reply, start, interactive, status, recoverCmd, &cobra.Command{Use: "decisions", Args: cobra.NoArgs, RunE: a.run(a.reviewCandidates)})
 	return cmd
 }

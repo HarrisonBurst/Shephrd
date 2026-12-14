@@ -1,5 +1,7 @@
 import fcntl, json, os, pathlib, pty, select, signal, struct, subprocess, sys, termios, time
 
+import sqlite3
+
 pi, provider, entry = sys.argv[1:]
 screen = bytearray()
 path = pathlib.Path
@@ -9,6 +11,8 @@ def launch():
     screen.clear()
     pid, fd = pty.fork()
     if not pid:
+        if pi == 'manual':
+            os.execvp('shephrd', ['shephrd', 'main', 'interactive', '--manual'])
         os.execv(pi, [pi, '-e', provider, '-e', entry, '--skill', 'SKILL.md', '--model', 'fixture/local', '--session', 'chat.jsonl'])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 45, 150, 0, 0))
     return pid, fd
@@ -40,11 +44,79 @@ def inbox():
     return json.loads(subprocess.check_output(['shephrd', 'inbox']))['items']
 
 
+def manual_workflow():
+    global pid, fd
+    db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
+    root = path('.local/share/shephrd/main/manual')
+
+    def scalar(query):
+        return db.execute(query).fetchone()[0]
+
+    def effects():
+        return (scalar("select count(*) from events where name='task.partial_answer'"),
+                scalar("select count(*) from pin_reviews where choice!=''"),
+                scalar("select count(*) from inbox_items where state='acked'"))
+
+    send(b'/skill:shephrd DelegateThree\r')
+    wait(lambda: b'Retrieved' in screen)
+    send(b'KeepChatting\r')
+    wait(lambda: b'StreamingStart' in screen and scalar('select ready from manual_pi'))
+    send(b'Draft')
+    wait(lambda: b'Draft' in screen)
+    path('.fakeharness/go').touch()
+    wait(lambda: (root / 'work/proposal.ready').exists())
+    assert effects() == (0, 0, 0) and b'StreamingEnd' not in screen
+    assert b'IndependentLogCount' not in screen
+    send(b'Continued')
+    wait(lambda: b'DraftContinued' in screen)
+    path('finish').touch()
+    wait(lambda: b'StreamingEnd' in screen and effects() == (1, 1, 1))
+    assert scalar("select count(*) from requests where task=1 and state='open'") == 1
+    path('.fakeharness/questions').touch()
+    wait(lambda: b'2 awaiting you' in screen)
+    send(b'\x1b[17~')
+    wait(lambda: b'ApproveAmber' in screen and b'WhichRegion' in screen)
+    send(b'\x1b')
+    time.sleep(.2)
+    send(b'\x15')
+    time.sleep(.2)
+    pending = inbox()
+    assert len(pending) == 2
+    old, = watchers()
+    send(b'/reload\r')
+    wait(lambda: b'2 awaiting you' in screen and old not in watchers())
+    assert len(watchers()) == 1
+    send(b'/quit\r')
+    wait(lambda: not watchers())
+    os.close(fd)
+    os.waitpid(pid, 0)
+    pid, fd = launch()
+    wait(lambda: b'2 awaiting you' in screen)
+    assert len(watchers()) == 1 and inbox() == pending
+    history = (root / 'tui/foreground.jsonl').read_text()
+    assert 'KeepChatting' in history and 'Shephrd: main driver' in history
+    for marker in ['IndependentLogCount', 'Private advisory', 'ApproveAmber', 'WhichRegion', 'DraftContinued']:
+        assert marker not in history and marker not in path('calls').read_text()
+    send(b'What happened?\r')
+    wait(lambda: len(path('calls').read_text().splitlines()) >= 5)
+    calls = path('calls').read_text().splitlines()
+    assert len(calls) == 5 and 'IndependentLogCount' in calls[-1] and 'IndependentLogCount' not in calls[-2]
+    decision, = json.loads(subprocess.check_output(['shephrd', 'main', 'decisions']))['items']
+    assert decision['choice'] == 'partial' and decision['reason'] == 'IndependentLogCount'
+    assert decision['action'].startswith('Use report notify for supported interim findings only.')
+    assert effects() == (1, 1, 1) and inbox() == pending
+    assert len(path('private').read_text().splitlines()) == 1
+    print('Manual streaming proposal, draft, one settled partial, two pending decisions, reload/restart and explicit pull')
+
+
 pid, fd = launch()
 try:
     wait(lambda: b'passive.ts' in screen)
     send(b'/shephrd-inbox on\r')
     wait(lambda: b'F6 inbox' in screen)
+    if pi == 'manual':
+        manual_workflow()
+        sys.exit(0)
     send(b'/skill:shephrd DelegatePair\r')
     wait(lambda: b'StreamingStart' in screen)
     send(b'Draft')

@@ -40,6 +40,10 @@ extend = "/etc/shephrd/worker-extra.md"
 
 Briefs and `shephrd skill <role>` both use the configured result, so the main driver's installed skill picks up an override the same way.
 
+## Optional background guidance
+
+Render `shephrd skill background` before each reasoning turn within main. This is not a new role. `[skills.background]` optionally sets exactly one of `replace` or `extend` to a Markdown path. In otherwise valid TOML, invalid background settings or unreadable or empty guidance fail background rendering only. Skip reasoning on failure; passive operations never require it. Guidance cannot change checked coordination.
+
 ## Size
 
 Guidance competes with the work for context, so each document stays short:
@@ -65,7 +69,7 @@ The main driver's job is to understand the user and keep the conversation moving
 
 - **Delegate new work.** Send all new work, including fresh investigations, to a sub-driver at once. Main handles conversation, questions answered by current context and explicit requests to retrieve status, results or decisions about existing work without delegation.
 - **Pick the sub-driver.** Use the repository's open sub-driver task if there is one, and create one if not. The main driver owns these driver tasks. Work tied to no repository goes to a general sub-driver, a driver task with no repository.
-- **Answer status questions on demand.** Main uses scoped `task list`, `task show` and `inbox` for active work, request results, unresolved decisions. Retrieval is not delegation or handling. It never starts a watcher or turn, injects context, marks read, acknowledges, answers, accepts, grants authority or retries actions. No automatic digest.
+- **Answer status questions on demand.** Main uses scoped `task list`, `task show`, `inbox` and, where authorized locally, `main decisions` for active work, request results, unresolved decisions and recorded reasons. Retrieval is not delegation or handling. It never starts a watcher or turn, injects context, marks read, acknowledges, answers, accepts, grants authority or retries actions. No automatic digest.
 - **Forward faithfully.** Pass the user's request word for word, with the context needed to act on it and the user's actual decisions. Do not write the plan for the sub-driver.
 - **Coordinate cross-repository work and resolve escalations.** Use one sub-driver per repository and express ordering as dependencies between their tasks. Main handles scope changes, consequential choices, genuine ambiguity, unresolved blockers and missing authority; ask the user when a decision or explicit approval is theirs. For example, coordinate a proposed contract change affecting two repositories, but leave a routine failed-check retry with the sub-driver.
 - **Handle the inbox.** In a manually opened Pi main session, use only `shephrd_inbox_passive` once when taking the role with passive viewing configured. Never call the legacy watch tool, start `inbox wait`, inject updates or send an automatic digest in Pi. If unavailable or switched off, use `shephrd inbox` manually on request. Status and F6 do not handle items. Continue authorized handling separately; never infer permission from a notification. Do not arm in a Shephrd task run. On session start in manual Claude Code mode, arm your own long-running background `shephrd inbox wait --after <last-received-item-id>` (initially `0`) in this session. Treat each nonempty stdout JSON line for a real item as a turn-level notification; do not open another terminal or use an external socket/SDK sender. When idle, or while reconnecting, stay silent: no poll message or empty turn. On interruption, reconnect as the same driver with the last received ID; pending items may repeat, so deduplicate by ID and only process emitted real items. `shephrd inbox` is the manual pending rescan.
@@ -130,7 +134,7 @@ A worker does one task in its own workspace and reports it.
 
 | Command | Effect |
 |---|---|
-| `skill main`, `skill subdriver`, `skill worker` | Print a role's guidance as configured, or one reference section with `--section` |
+| `skill main`, `skill subdriver`, `skill worker`, `skill background` | Print a role's guidance as configured, or one reference section with `--section` |
 
 ## Extensibility
 

@@ -23,6 +23,7 @@ type Config struct {
 	Presentation string                  `toml:"presentation"`
 	Hosts        map[string]HostConfig   `toml:"hosts"`
 	Driver       string                  `toml:"driver"`
+	MainPi       MainPi                  `toml:"main_pi"`
 	MainReturn   MainReturn              `toml:"main_return"`
 	MaxDepth     int                     `toml:"max_depth"`
 	Store        string                  `toml:"store"`
@@ -40,6 +41,9 @@ type Config struct {
 }
 
 // HostConfig names how the home host reaches a worker host over SSH.
+type MainPi struct {
+	Model string `toml:"model"`
+}
 type MainReturn struct {
 	Surface string `toml:"surface"`
 	Thread  string `toml:"thread"`
@@ -81,6 +85,29 @@ type Delivery struct {
 type Skill struct {
 	Replace string `toml:"replace"`
 	Extend  string `toml:"extend"`
+	Invalid bool   `toml:"-"`
+	single  bool
+}
+
+func (s *Skill) UnmarshalTOML(value any) error {
+	fields, ok := value.(map[string]any)
+	s.Invalid = !ok
+	s.single = len(fields) == 1
+	for key, v := range fields {
+		path, ok := v.(string)
+		if !ok {
+			s.Invalid = true
+		}
+		switch key {
+		case "replace":
+			s.Replace = path
+		case "extend":
+			s.Extend = path
+		default:
+			s.Invalid = true
+		}
+	}
+	return nil
 }
 
 type Timeouts struct {
@@ -170,6 +197,9 @@ func Load(getenv Getenv) (Config, error) {
 	}
 	var keys []string
 	for _, key := range md.Undecoded() {
+		if len(key) > 1 && key[0] == "skills" {
+			continue
+		}
 		if len(key) > 2 && key[0] == "plugins" && key[2] == "options" {
 			continue
 		}
@@ -222,14 +252,24 @@ func (c *Config) resolve(getenv Getenv) error {
 		}
 	}
 	for role, skill := range c.Skills {
-		if role != "main" && role != "subdriver" && role != "worker" {
-			return fault.New("invalid_config", "%s: skills.%s: the roles are main, subdriver and worker", c.Path, role)
+		if role == "background" {
+			if !skill.single || (skill.Replace == "" && skill.Extend == "") {
+				skill.Invalid = true
+			}
+		} else if skill.Invalid {
+			return fault.New("invalid_config", "%s: invalid skills.%s", c.Path, role)
+		} else if role != "main" && role != "subdriver" && role != "worker" {
+			return fault.New("invalid_config", "%s: skills.%s: expected main, subdriver, worker or background", c.Path, role)
 		}
 		for _, path := range []*string{&skill.Replace, &skill.Extend} {
 			if *path == "" {
 				continue
 			}
 			expanded, err := expand(getenv, *path)
+			if err != nil && role == "background" {
+				skill.Invalid = true
+				break
+			}
 			if err != nil {
 				return err
 			}

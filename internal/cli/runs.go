@@ -12,6 +12,7 @@ import (
 	"shephrd/internal/execution"
 	"shephrd/internal/fault"
 	"shephrd/internal/guide"
+	"shephrd/internal/maincoord"
 	"shephrd/internal/store"
 )
 
@@ -191,6 +192,26 @@ func taskLog(a *app) *cobra.Command {
 
 func reportCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "report", Short: "Report on your own task from a session Shephrd started"}
+	for _, lookup := range []struct {
+		name, short string
+		request     func(*store.Tx, coord.Caller) (any, error)
+	}{
+		{"pin", "Ask main to identify the report already pinned to this driver attempt", maincoord.RequestPin},
+		{"partial", "Ask whether to share limited interim findings after reporting progress", maincoord.RequestPartial},
+	} {
+		pin := &cobra.Command{Use: lookup.name, Args: cobra.NoArgs, Short: lookup.short}
+		pin.RunE = a.run(func(*cobra.Command, []string) (any, error) {
+			caller, err := a.identity()
+			if err != nil {
+				return nil, err
+			}
+			if err = a.requireCurrentRun(caller, "report "+lookup.name); err != nil {
+				return nil, err
+			}
+			return a.mutate(lookup.request)
+		})
+		cmd.AddCommand(pin)
+	}
 	for _, kind := range coord.ReportKinds {
 		var request int64
 		var files []string

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"shephrd/internal/config"
 	"shephrd/internal/coord"
+	"shephrd/internal/coordination"
 	"shephrd/internal/execution"
 	"shephrd/internal/fault"
 	"shephrd/internal/guide"
@@ -26,6 +27,9 @@ import (
 )
 
 type State struct {
+	manual       bool
+	PiModel      string `json:"pi_model,omitempty"`
+	Snapshot     string `json:"-"`
 	Session      string `json:"session"`
 	State        string `json:"state"`
 	Turn         int64  `json:"turn"`
@@ -44,7 +48,7 @@ type State struct {
 
 func Load(q interface{ QueryRow(string, ...any) *sql.Row }) (State, error) {
 	var s State
-	err := q.QueryRow(`SELECT session, token, state, turn, ready, kind, item, pid, started, reason, result, route_surface, route_thread FROM main_coordinator WHERE id = 1`).Scan(&s.Session, &s.Token, &s.State, &s.Turn, &s.Ready, &s.Kind, &s.Item, &s.PID, &s.Started, &s.Reason, &s.Result, &s.RouteSurface, &s.RouteThread)
+	err := q.QueryRow(`SELECT session, token, state, turn, ready, kind, item, pid, started, reason, result, route_surface, route_thread,pi_model,CASE WHEN kind='interactive' THEN interactive_snapshot ELSE snapshot END FROM main_coordinator WHERE id = 1`).Scan(&s.Session, &s.Token, &s.State, &s.Turn, &s.Ready, &s.Kind, &s.Item, &s.PID, &s.Started, &s.Reason, &s.Result, &s.RouteSurface, &s.RouteThread, &s.PiModel, &s.Snapshot)
 	return s, err
 }
 
@@ -52,7 +56,13 @@ func Start(ctx context.Context, db *store.Store, cfg *config.Config) (State, err
 	if cfg.Home != "" || cfg.Driver != "main" {
 		return State{}, fault.New("invalid_config", "the main coordinator requires a home host with driver main")
 	}
+	if cfg.MainPi.Model != "" && (!strings.Contains(cfg.MainPi.Model, "/") || len(cfg.Plugins) != 0) {
+		return State{}, fault.New("invalid_config", "Pi main requires provider/model and no plugins")
+	}
 	if existing, err := Load(db); err == nil {
+		if existing.PiModel != cfg.MainPi.Model {
+			return State{}, fault.New("invalid_config", "cannot change the registered main harness or model")
+		}
 		return existing, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return State{}, err
@@ -77,8 +87,8 @@ func Start(ctx context.Context, db *store.Store, cfg *config.Config) (State, err
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		s = State{Session: uuid.NewString(), Token: uuid.NewString(), State: "idle"}
-		_, err = tx.Exec(`INSERT INTO main_coordinator (id, session, token, state) VALUES (1, ?, ?, 'idle')`, s.Session, s.Token)
+		s = State{PiModel: cfg.MainPi.Model, Session: uuid.NewString(), Token: uuid.NewString(), State: "idle"}
+		_, err = tx.Exec(`INSERT INTO main_coordinator (id, session, token, state,pi_model) VALUES (1, ?, ?, 'idle',?)`, s.Session, s.Token, s.PiModel)
 		return err
 	})
 	return s, err
@@ -89,7 +99,7 @@ func TurnDir(cfg *config.Config, turn int64) string {
 	return filepath.Join(Dir(cfg), strconv.FormatInt(turn, 10))
 }
 
-func Recover(ctx context.Context, db *store.Store, evidence string) (State, error) {
+func Recover(ctx context.Context, db *store.Store, cfg *config.Config, evidence string) (State, error) {
 	if strings.TrimSpace(evidence) == "" || len(evidence) > 512 {
 		return State{}, fault.New("usage", "recovery evidence must be 1 to 512 bytes")
 	}
@@ -105,6 +115,21 @@ func Recover(ctx context.Context, db *store.Store, evidence string) (State, erro
 		}
 		if s.PID != 0 && ((proc.Identity{PID: s.PID, Start: s.Started}).Probe() != "exited" || proc.GroupAlive(s.PID)) {
 			return fault.New("liveness_unknown", "the coordinator process group is not proven exited")
+		}
+		if s.Kind == "interactive" {
+			if err := os.RemoveAll(TurnDir(cfg, s.Turn)); err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE main_coordinator SET ready=0 WHERE id=1"); err != nil {
+				return err
+			}
+			s.Ready = false
+		}
+		if s.Kind == "pin" && s.PiModel != "" && s.PID > 0 {
+			path := filepath.Join(TurnDir(cfg, s.Turn), "session.jsonl")
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		if s.Kind == "surface" {
 			var answered int
@@ -148,7 +173,7 @@ func Allowed(db *store.Store, token string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return token != "" && token == s.Token && s.State == "running", nil
+	return token != "" && token == s.Token && s.State == "running" && s.Kind != "interactive", nil
 }
 
 func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv config.Getenv) error {
@@ -174,7 +199,14 @@ func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv confi
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		if inboxID != 0 && (item == 0 || inboxTime < created) {
+		if s.PiModel != "" {
+			if cfg.MainPi.Model != s.PiModel {
+				return fault.New("invalid_config", "registered Pi model changed")
+			}
+			if item == 0 {
+				return startPin(ctx, db, cfg, getenv, s)
+			}
+		} else if inboxID != 0 && (item == 0 || inboxTime < created) {
 			kind, item = "inbox", inboxID
 		}
 		if item == 0 {
@@ -187,7 +219,12 @@ func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv confi
 			route = cfg.MainReturn
 		}
 		if err := db.Write(ctx, func(tx *store.Tx) error {
-			_, err := tx.Exec(`UPDATE main_coordinator SET state = 'starting', turn = ?, kind = ?, item = ?, pid = 0, started = ?, reason = '', result = '', route_surface = ?, route_thread = ? WHERE id = 1 AND state = 'idle'`, next, kind, item, store.Timestamp(tx.Now), route.Surface, route.Thread)
+			res, err := tx.Exec(`UPDATE main_coordinator SET state = 'starting', turn = ?, kind = ?, item = ?, pid = 0, started = ?, reason = '', result = '', route_surface = ?, route_thread = ? WHERE id = 1 AND state = 'idle' AND turn=?`, next, kind, item, store.Timestamp(tx.Now), route.Surface, route.Thread, s.Turn)
+			if err == nil {
+				if n, _ := res.RowsAffected(); n != 1 {
+					return coordination.ErrPending
+				}
+			}
 			return err
 		}); err != nil {
 			return err
@@ -206,6 +243,12 @@ func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv confi
 			return hold(ctx, db, "missing process identity")
 		}
 		observed := (proc.Identity{PID: s.PID, Start: s.Started}).Probe()
+		if s.Kind == "interactive" && observed != "live" {
+			return db.Write(ctx, func(tx *store.Tx) error {
+				_, err := tx.Exec("UPDATE main_coordinator SET state='held',reason='interactive supervisor lost' WHERE session=? AND turn=? AND state='running' AND kind='interactive'", s.Session, s.Turn)
+				return err
+			})
+		}
 		if observed == "live" {
 			return nil
 		}
@@ -218,6 +261,9 @@ func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv confi
 		exit, ok := execution.ReadExit(TurnDir(cfg, s.Turn))
 		if !ok || exit.Status != 0 {
 			return hold(ctx, db, "turn exited without a successful exit record")
+		}
+		if s.Kind == "pin" {
+			return finishPin(ctx, db, s)
 		}
 		result, err := readResult(execution.LogPath(TurnDir(cfg, s.Turn)), s.Session)
 		if err != nil {
@@ -258,7 +304,7 @@ func Pass(ctx context.Context, db *store.Store, cfg *config.Config, getenv confi
 					return err
 				}
 			}
-			_, err = tx.Exec(`UPDATE main_coordinator SET state = 'idle', ready = 1, kind = '', item = 0, pid = 0, started = '', reason = '', result = ?, route_surface = '', route_thread = '' WHERE id = 1`, result)
+			_, err = tx.Exec(`UPDATE main_coordinator SET state = 'idle', ready = (pi_model = '' OR item = (SELECT max(id) FROM surface_inputs)), kind = '', item = 0, pid = 0, started = '', reason = '', result = ?, route_surface = '', route_thread = '' WHERE id = 1`, result)
 			return err
 		})
 	}
@@ -329,6 +375,9 @@ func Supervise(dir string, getenv config.Getenv) int {
 	if err != nil {
 		return 1
 	}
+	if s.PiModel != "" {
+		return supervisePi(db, &cfg, getenv, s, dir)
+	}
 	prompt := ""
 	if s.Kind == "surface" {
 		var surface, thread, body string
@@ -368,6 +417,9 @@ func Supervise(dir string, getenv config.Getenv) int {
 		fmt.Fprintln(log, "harness failed:", err)
 	}
 	log.Close()
+	return exitTurn(dir, s, status)
+}
+func exitTurn(dir string, s State, status int) int {
 	record := execution.ExitRecord{Status: status, Session: s.Session, Time: time.Now().UTC().Format(time.RFC3339Nano)}
 	body, _ := json.Marshal(record)
 	tmp := execution.ExitPath(dir) + ".tmp"

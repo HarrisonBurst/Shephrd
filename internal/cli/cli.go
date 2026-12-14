@@ -58,6 +58,8 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return execution.Supervise(args[1])
 	case len(args) == 2 && args[0] == "_main_turn":
 		return maincoord.Supervise(args[1], getenv)
+	case len(args) == 1 && args[0] == "_pi_status":
+		return writeError(stderr, fault.New("status_disabled", "interactive submission cannot be verified"))
 	case len(args) == 1 && args[0] == "agent":
 		return agent(ctx, stdin, stdout, getenv)
 	case len(args) > 0 && args[0] == "serve":

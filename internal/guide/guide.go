@@ -6,15 +6,16 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"shephrd/internal/config"
 	"shephrd/internal/fault"
 )
 
-//go:embed main.md subdriver.md worker.md
+//go:embed main.md subdriver.md worker.md background.md
 var builtin embed.FS
 
-var Roles = []string{"main", "subdriver", "worker"}
+var Roles = []string{"main", "subdriver", "worker", "background"}
 
 const referencePrefix = "## Reference: "
 
@@ -22,12 +23,15 @@ const referencePrefix = "## Reference: "
 // text and its reference sections, which are read on demand.
 func Document(cfg *config.Config, role string) (string, map[string]string, error) {
 	if !slices.Contains(Roles, role) {
-		return "", nil, fault.New("usage", "role must be main, subdriver or worker, not %q", role)
+		return "", nil, fault.New("usage", "role must be main, subdriver, worker or background, not %q", role)
 	}
 	override := cfg.Skills[role]
+	if override.Invalid {
+		return "", nil, fault.New("invalid_config", "skills.%s: expected one valid replace or extend path", role)
+	}
 	var text string
 	if override.Replace != "" {
-		body, err := os.ReadFile(override.Replace)
+		body, err := readOverride(role, override.Replace)
 		if err != nil {
 			return "", nil, fault.New("invalid_config", "skills.%s.replace: %v", role, err)
 		}
@@ -41,7 +45,7 @@ func Document(cfg *config.Config, role string) (string, map[string]string, error
 	}
 	main, sections := split(text)
 	if override.Extend != "" {
-		body, err := os.ReadFile(override.Extend)
+		body, err := readOverride(role, override.Extend)
 		if err != nil {
 			return "", nil, fault.New("invalid_config", "skills.%s.extend: %v", role, err)
 		}
@@ -60,6 +64,27 @@ func Document(cfg *config.Config, role string) (string, map[string]string, error
 		main = strings.TrimRight(main, "\n") + fmt.Sprintf("\n\nReference sections, read on demand with `shephrd skill %s --section <name>`: %s.\n", role, strings.Join(names, ", "))
 	}
 	return main, sections, nil
+}
+
+func readOverride(role, path string) ([]byte, error) {
+	if role != "background" {
+		return os.ReadFile(path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected a regular file")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(body) || strings.TrimSpace(string(body)) == "" || strings.ContainsRune(string(body), 0) {
+		return nil, fmt.Errorf("expected nonempty Markdown text")
+	}
+	return body, nil
 }
 
 func split(text string) (string, map[string]string) {

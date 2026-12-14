@@ -124,10 +124,22 @@ func TestInboxViewer(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "home.db")
 	db, fixture := seedViewer(t, path)
-	if _, err := db.Exec(`DROP TABLE inbox_viewers;
+	if _, err := db.Exec(`DROP TRIGGER invalidate_manual_pi;
+ DROP TABLE manual_pi;
+ DROP TABLE pin_reviews;
+ ALTER TABLE main_coordinator DROP COLUMN pi_model;
+ ALTER TABLE main_coordinator DROP COLUMN snapshot;
+ ALTER TABLE main_coordinator DROP COLUMN interactive_snapshot;
+ DROP TRIGGER invalidate_review;
+ DROP TRIGGER disconnect_review;
+ DROP TRIGGER record_delegation;
+ DROP TABLE original_delegations;
+ DROP TABLE main_review;
+ DROP TABLE coordination_receipts;
+ DROP TABLE inbox_viewers;
  DROP INDEX events_reply;
  ALTER TABLE inbox_items DROP COLUMN read_rev;
- DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 10`); err != nil {
+ DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 17`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -245,4 +257,17 @@ func TestInboxViewer(t *testing.T) {
 	}
 	op.check(t, "inbox viewer revoke "+lid, "")
 	local.check(t, mark, "viewer_denied")
+}
+
+func TestManualDecisions(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("host='test'\ndriver='main'\nstore='"+filepath.Join(home, "home.db")+"'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := viewerClient{home: home}
+	if !strings.Contains(c.check(t, "main decisions", ""), `"items":[]`) {
+		t.Fatal("unexpected decisions")
+	}
+	c.file = filepath.Join(home, "credential")
+	c.check(t, "main decisions", "viewer_denied")
 }
