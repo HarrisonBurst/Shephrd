@@ -44,6 +44,13 @@ func seedViewer(t *testing.T, path string) (*store.Store, coord.InboxSnapshot) {
 			t.Fatal(err)
 		}
 	}
+	if _, err = db.Exec(`UPDATE tasks SET attempt=0 WHERE id IN (2,3);
+ INSERT INTO attempts(task,n,host,harness,model,base,branch,workspace,workspace_state,session,created_at) VALUES(1,1,'test','','','','','','allocating','','');
+ INSERT INTO runs(task,attempt,generation,token_hash,host,purpose,dir,liveness,from_seq,started_at,last_activity,exited_at)
+ VALUES(1,1,1,'test','test','start','','exited',0,'','','then');
+ UPDATE tasks SET run=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
 	for i, item := range fixture.Items {
 		task := []int{1, 2, 3, 1}[i]
 		seq := 107 - 2*i
@@ -97,6 +104,22 @@ func (c viewerClient) check(t *testing.T, cmd, wantError string) string {
 	}
 	return out.String()
 }
+func TestLegacyViewerTransport(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("home='viewer-test'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const old = `{"version":1,"working":1,"items":[]}`
+	if err := os.WriteFile(filepath.Join(home, "ssh"), []byte("#!/bin/sh\necho '"+old+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home)
+	c := viewerClient{home: home}
+	if got := c.check(t, "inbox view", ""); got != old+"\n" {
+		t.Fatal(got)
+	}
+}
+
 func TestViewerLostMarkResponse(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("home='viewer-test'\n"), 0600); err != nil {
@@ -213,6 +236,32 @@ func TestInboxViewer(t *testing.T) {
 		}
 	}
 	next(first)
+	checkCounts := func(active, unknown int) {
+		t.Helper()
+		for _, s := range []string{op.check(t, "task list --state running", ""), local.check(t, "inbox view", "")} {
+			var v map[string]any
+			if json.Unmarshal([]byte(s), &v) != nil || v["active_trees"] != float64(active) || v["unknown_trees"] != float64(unknown) {
+				t.Fatalf("counts: %s", s)
+			}
+		}
+	}
+	checkCounts(0, 0)
+	for _, s := range []string{op.check(t, "task list --state running", ""), op.check(t, "task show t_1", "")} {
+		for _, field := range []string{`"state":"running"`, `"task_state":"open"`, `"execution_state":"idle"`} {
+			if !strings.Contains(s, field) {
+				t.Fatal(s)
+			}
+		}
+	}
+	if _, err := db.Exec(`UPDATE runs SET liveness='unknown', exited_at=NULL WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	checkCounts(0, 1)
+	next(strings.Replace(first, `"unknown_trees":0`, `"unknown_trees":1`, 1))
+	if _, err := db.Exec(`UPDATE runs SET liveness='exited', exited_at='then' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	next(first)
 	mark := "inbox mark 42 read --rev r107"
 	if local.check(t, mark, "") != ssh.check(t, mark, "") {
 		t.Fatal("mark mismatch")
@@ -236,6 +285,7 @@ func TestInboxViewer(t *testing.T) {
 	if _, err := db.Exec("UPDATE inbox_items SET state='acked' WHERE id=42"); err != nil {
 		t.Fatal(err)
 	}
+	fixture.TreeCounts = &coord.TreeCounts{}
 	want, err := json.Marshal(fixture)
 	if err != nil || ssh.check(t, "inbox view", "") != string(want)+"\n" {
 		t.Fatalf("fixture mismatch: %s %v", local.check(t, "inbox view", ""), err)
@@ -244,6 +294,21 @@ func TestInboxViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ssh.check(t, mark, "stale_revision")
+	if _, err := db.Exec(`INSERT INTO tasks(id,parent,root,depth,role,title,objective,acceptance,deliverable,host,harness,model,state,reason,attempt,revision,milestone,created_at,updated_at)
+ VALUES(5,1,1,1,'worker','private-child','','','answer','test','','','running','',1,1,'','','');
+ INSERT INTO attempts(task,n,host,harness,model,base,branch,workspace,workspace_state,session,created_at) VALUES(5,1,'test','','','','','child','allocating','','');
+ INSERT INTO runs(task,attempt,generation,token_hash,host,purpose,dir,liveness,from_seq,started_at,last_activity,pid,start_time,launch_state)
+ VALUES(5,1,1,'child','test','start','','live',0,'','',123,'then','ready');
+ UPDATE tasks SET run=2 WHERE id=5`); err != nil {
+		t.Fatal(err)
+	}
+	checkCounts(1, 0)
+	if s := ssh.check(t, "inbox view", ""); strings.Contains(s, "private-child") || strings.Contains(s, "t_5") || !strings.Contains(s, `"working":1`) {
+		t.Fatal(s)
+	}
+	if s := op.check(t, "task show t_1", ""); !strings.Contains(s, `"execution_state":"running"`) {
+		t.Fatal(s)
+	}
 	ssh.check(t, mark+"-resolved", "")
 	if !strings.Contains(local.check(t, "inbox view", ""), `"read":true,"pending":false,"open":false`) {
 		t.Fatal("resolved read not synced")

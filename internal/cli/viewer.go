@@ -133,8 +133,13 @@ type viewerBackend interface {
 
 type inboxFeed struct{}
 
-func (inboxFeed) Snapshot(_ context.Context, db *store.Store, owner string) (json.RawMessage, error) {
-	view, err := coord.InboxView(db, owner)
+func (inboxFeed) Snapshot(ctx context.Context, db *store.Store, owner string) (json.RawMessage, error) {
+	tx, err := db.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	view, err := coord.InboxView(tx, owner)
 	if err != nil {
 		return nil, err
 	}

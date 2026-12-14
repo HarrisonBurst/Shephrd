@@ -10,32 +10,53 @@ import (
 )
 
 func TestPassivePiWorkflow(t *testing.T) {
-	testPiWorkflow(t, false)
+	testPiWorkflow(t, "passive")
 }
 
 func TestManualPiWorkflow(t *testing.T) {
-	testPiWorkflow(t, true)
+	testPiWorkflow(t, "manual")
 }
 
-func testPiWorkflow(t *testing.T, manual bool) {
+func TestPiTreeActivity(t *testing.T) {
+	testPiWorkflow(t, "tree")
+}
+
+func testPiWorkflow(t *testing.T, mode string) {
+	manual := mode == "manual"
 	pi := os.Getenv("SHEPHRD_TEST_PI")
 	if !filepath.IsAbs(pi) {
 		t.Skip("set SHEPHRD_TEST_PI")
 	}
 	env, _ := withHarness(t)
-	env.Script(map[string][][]action{
-		"t_1": {{{"wait": "go"}, {"report": []string{"result", "QuartzPassed"}}, {"report": []string{"note", "Done"}}}},
-		"t_2": {{{"wait": "go"}, {"report": []string{"question", "ApproveAmber?"}}, {"report": []string{"note", "Waiting"}}}},
-	})
-	if manual {
+	switch mode {
+	case "passive":
+		env.Script(map[string][][]action{
+			"t_1": {{{"wait": "go"}, {"report": []string{"result", "QuartzPassed"}}, {"report": []string{"note", "Done"}}}},
+			"t_2": {{{"wait": "go"}, {"report": []string{"question", "ApproveAmber?"}}, {"report": []string{"note", "Waiting"}}}},
+		})
+	case "manual":
 		env.AppendConfig("[main_pi]\nmodel = \"fixture/local\"")
 		env.Script(map[string][][]action{
 			"t_1": {{{"report": []string{"progress", "Logs record three timeouts. Trace missing."}}, {"wait": "go"}, {"report": []string{"partial"}}, {"sleep": "60s"}}},
 			"t_2": {{{"wait": "questions"}, {"report": []string{"question", "ApproveAmber?"}}, {"sleep": "60s"}}},
 			"t_3": {{{"wait": "questions"}, {"report": []string{"question", "WhichRegion?"}}, {"sleep": "60s"}}},
 		})
+	case "tree":
+		env.AppendConfig("[timeouts]\nsettle = \"2m\"")
+		env.Script(map[string][][]action{
+			"t_1": {{{"shephrd": []string{"task", "create", "--repo", "api", "--objective", "PrivateOne"}},
+				{"shephrd": []string{"task", "create", "--repo", "api", "--objective", "PrivateTwo"}},
+				{"shephrd": []string{"task", "start", "t_2"}}, {"shephrd": []string{"task", "start", "t_3"}},
+				{"report": []string{"note", "Waiting on both"}}}},
+			"t_2": {{{"wait": "one"}, {"work": "One"}, {"report": []string{"result", "One ready"}}}},
+			"t_3": {{{"wait": "two"}, {"work": "Two"}, {"report": []string{"result", "Two ready"}}}},
+		})
+		env.OK("task", "create", "--role", "driver", "--repo", "api", "--objective", "Delegate")
+		env.OK("task", "start", "t_1")
 	}
-	env.StartDaemon()
+	if mode != "tree" {
+		env.StartDaemon()
+	}
 	viewer := filepath.Join(env.Home, "viewer")
 	env.OK("inbox", "viewer", "issue", "local", viewer)
 	skill := env.OK("skill", "main")["text"].(string)
@@ -68,7 +89,7 @@ exec %q -e %q "$@"
 	}
 	cmd.Dir = env.Home
 	cmd.Env = []string{
-		"HOME=" + env.Home, "USER=" + os.Getenv("USER"),
+		"WORKFLOW=" + mode, "HOME=" + env.Home, "USER=" + os.Getenv("USER"),
 		"PATH=" + strings.Join(env.Path, ":") + ":" + os.Getenv("PATH"),
 		"TERM=xterm-256color", "PI_OFFLINE=1", "PI_CODING_AGENT_DIR=" + env.Home + "/agent",
 		"SHEPHRD_CONFIG=" + env.ConfigPath(),
@@ -79,5 +100,12 @@ exec %q -e %q "$@"
 		t.Fatalf("%v\n%s\n%s", err, out, env.DaemonLog())
 	} else {
 		t.Log(string(out))
+	}
+	if mode == "tree" {
+		for _, id := range []string{"t_1", "t_2", "t_3"} {
+			if len(callsFor(env, id, 0)) != 1 || len(commandErrors(env, id)) != 0 {
+				t.Fatalf("unexpected calls for %s: %v", id, env.Calls())
+			}
+		}
 	}
 }

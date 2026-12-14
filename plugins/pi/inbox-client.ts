@@ -39,10 +39,18 @@ function validTimestamp(value: unknown) {
   return Number.isFinite(Date.parse(value)) && new Date(date).toISOString().startsWith(date);
 }
 
+function validCount(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function parseSnapshot(line: string): InboxSnapshot {
   const snapshot = JSON.parse(line);
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.items) ||
-      !Number.isSafeInteger(snapshot.working) || snapshot.working < 0) throw new Error("Invalid inbox snapshot");
+      !validCount(snapshot.working) ||
+      ((snapshot.active_trees !== undefined || snapshot.unknown_trees !== undefined) &&
+       (!validCount(snapshot.active_trees) || !validCount(snapshot.unknown_trees)))) {
+    throw new Error("Invalid inbox snapshot");
+  }
   const ids = new Set<number>();
   for (const item of snapshot.items) {
     if (!Number.isSafeInteger(item?.id) || item.id <= 0 || ids.has(item.id) ||

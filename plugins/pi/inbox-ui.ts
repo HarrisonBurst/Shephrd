@@ -20,7 +20,10 @@ export type Notice = {
   milestone?: "requested" | "completion";
 };
 
-export type Snapshot = { version: 1; working: number; items: readonly Notice[] };
+export type Snapshot = { version: 1; working: number; items: readonly Notice[] } & (
+  | { active_trees: number; unknown_trees: number }
+  | { active_trees?: never; unknown_trees?: never }
+);
 export type Preference = "completion" | "intervention" | "background" | "updates" | "summary";
 type ReadIntent = Pick<Notice, "id" | "rev">;
 export type Helpers = Pick<typeof Tui, "truncateToWidth" | "wrapTextWithAnsi" | "matchesKey">;
@@ -59,6 +62,7 @@ export function createInboxUI(
   }
 
   function status() {
+    if (!snapshot) return "";
     const decisions = items.filter(item => item.open);
     const oldest = decisions.reduce((max, item) => Math.max(max, age(item)), 0);
     const urgent = items.some(item => item.urgent && (!item.read || item.open));
@@ -67,7 +71,10 @@ export function createInboxUI(
       return `${urgent || decisions.length ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
     }
     const unread = items.filter(item => group(item) === "Unread").length;
-    return `${attention} · ${snapshot?.working ?? 0} working · ${unread} unread · F6 inbox`;
+    const trees = snapshot.active_trees === undefined
+      ? `${snapshot.working} running roots`
+      : `${snapshot.active_trees} working${snapshot.unknown_trees ? ` · ${snapshot.unknown_trees} unknown` : ""}`;
+    return `${attention} · ${trees} · ${unread} unread · F6 inbox`;
   }
 
   ctx.ui.setWidget("shephrd-inbox", tui => {
