@@ -90,7 +90,9 @@ url = "https://example.internal/shephrd"
 secret_file = "/run/secrets/shephrd-webhook"   # mode 0600
 ```
 
-Webhook deliveries are signed in the Standard Webhooks style and remain compatible with plugins; they never ack. A main driver in Pi can install the [Pi inbox extension](#plugins) and call `shephrd_inbox_watch` once from the main-driver skill to opt that session into `shephrd inbox wait` and real-item follow-up turns. A new unmarked session remains unwatched. Codex can use the generic inbox/watch commands; first-party turn delivery for Codex is not included.
+Webhook deliveries are signed in the Standard Webhooks style and remain compatible with plugins; they never ack. A main driver in Pi can install the [Pi inbox extension](#plugins) and call `shephrd_inbox_passive` once from the main-driver skill to request passive viewing, not follow-up turns. Keep the three inbox helper modules alongside the entry outside auto-discovery; load only `shephrd-inbox.ts`. Configure [viewer and display inputs](systems/notifications.md#passive-pi-presentation) separately. Without them use `shephrd inbox` manually. A new unmarked session remains unwatched.
+
+For cutover, quit the previous Pi process and stop any separate inbox wait first. Replace the entry and main skill together, never stack extensions. Legacy markers do not opt in. Use `/shephrd-inbox on` to enable the status line and F6 without a model turn. Use `/shephrd-inbox off` to return to manual handling on this branch, including after reload. To roll back versions, quit Pi first and restore only the prior entry and matching skill. Old marked sessions can resume automatic turns under that version. Check pending items before handling; never blindly repeat an answer or acknowledgement. Codex can use the generic inbox/watch commands; first-party turn delivery for Codex is not included.
 
 ## Three machines
 

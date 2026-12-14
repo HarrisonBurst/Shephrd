@@ -96,7 +96,12 @@ func inboxCommand(a *app) *cobra.Command {
 			}
 		}
 	})
-	cmd.AddCommand(ack, wait)
+	viewer := &cobra.Command{Use: "viewer issue|list|revoke", Short: "Manage scoped inbox credentials locally", RunE: a.run(a.viewerAdmin)}
+	view := &cobra.Command{Use: "view", Short: "View the complete scoped inbox snapshot"}
+	view.Flags().Bool("watch", false, "Stream full replacement snapshots")
+	mark := &cobra.Command{Use: "mark <id> read", Short: "Mark exactly one current revision read"}
+	mark.Flags().String("rev", "", "Required item revision")
+	cmd.AddCommand(ack, wait, viewer, view, mark)
 	return cmd
 }
 

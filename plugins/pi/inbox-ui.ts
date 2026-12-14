@@ -1,0 +1,214 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type * as Tui from "@earendil-works/pi-tui";
+
+export type Notice = {
+  id: number;
+  rev: string;
+  task: string;
+  kind: "decision" | "result" | "update" | "blocker";
+  summary: string;
+  read: boolean;
+  detail?: string;
+  open: boolean;
+  pending: boolean;
+  created: string;
+  event: string;
+  options?: readonly string[];
+  recommendation?: string;
+  urgent?: boolean;
+  request?: number;
+  milestone?: "requested" | "completion";
+};
+
+export type Snapshot = { version: 1; working: number; items: readonly Notice[] };
+export type Preference = "completion" | "intervention" | "background" | "updates" | "summary";
+type ReadIntent = Pick<Notice, "id" | "rev">;
+export type Helpers = Pick<typeof Tui, "truncateToWidth" | "wrapTextWithAnsi" | "matchesKey">;
+
+const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+const same = (a: ReadIntent | undefined, b: Notice) => a?.id === b.id && a.rev === b.rev;
+const group = (item: Notice) => item.open ? "Decisions" : item.read ? "Recent" : "Unread";
+
+function eligible(item: Notice, preference?: Preference) {
+  if (item.read || item.open) return false;
+  if (preference === "completion") return item.milestone === "completion";
+  if (preference && preference !== "updates") return false;
+  return item.milestone === "requested" || item.milestone === "completion";
+}
+
+export function createInboxUI(
+  ctx: Pick<ExtensionContext, "mode" | "ui">,
+  { truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
+  mark: (intent: ReadIntent) => void,
+) {
+  if (ctx.mode !== "tui") return;
+  let snapshot: Snapshot | undefined;
+  let items: Notice[] = [];
+  let unlocked: boolean | undefined;
+  let disposed = false;
+  let redraw = () => {};
+  let close: (() => void) | undefined;
+  let previews: Notice[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const minute = setInterval(() => redraw(), 60000);
+  minute.unref();
+
+  function age(item: Notice) {
+    return Math.max(0, Math.floor((Date.now() - Date.parse(item.created)) / 60000));
+  }
+
+  function status() {
+    const decisions = items.filter(item => item.open);
+    const oldest = decisions.reduce((max, item) => Math.max(max, age(item)), 0);
+    const urgent = items.some(item => item.urgent && (!item.read || item.open));
+    const attention = `${urgent ? "URGENT · " : ""}${decisions.length} awaiting you${decisions.length ? ` · oldest ${oldest}m` : ""}`;
+    if (unlocked && previews.length) {
+      return `${urgent || decisions.length ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
+    }
+    const unread = items.filter(item => group(item) === "Unread").length;
+    return `${attention} · ${snapshot?.working ?? 0} working · ${unread} unread · F6 inbox`;
+  }
+
+  ctx.ui.setWidget("shephrd-inbox", tui => {
+    redraw = () => tui.requestRender();
+    return { render: width => [truncateToWidth(status(), width)], invalidate() {} };
+  });
+
+  function clearPreview() {
+    clearTimeout(timer);
+    previews = [];
+  }
+
+  function replace(next: Snapshot, baseline = false, preferences: ReadonlyMap<number, Preference> = new Map()) {
+    if (disposed) return;
+    if (!snapshot || baseline || !unlocked) clearPreview();
+    else {
+      const previous = new Map(snapshot.items.map(item => [item.id, item.rev]));
+      const candidates = next.items.filter(item => eligible(item, item.request === undefined ? undefined : preferences.get(item.request)));
+      const fresh = candidates.filter(item => previous.get(item.id) !== item.rev);
+      if (fresh.length) {
+        clearPreview();
+        previews = fresh;
+        timer = setTimeout(() => {
+          clearPreview();
+          redraw();
+        }, 5000);
+      } else {
+        const active = new Map(previews.map(item => [item.id, item.rev]));
+        previews = candidates.filter(item => active.get(item.id) === item.rev);
+      }
+    }
+    snapshot = next;
+
+    items = ["Decisions", "Unread", "Recent"].flatMap(name => next.items.filter(item => group(item) === name));
+    redraw();
+  }
+
+  async function open() {
+    if (unlocked === false || disposed || !snapshot || close) return;
+    await ctx.ui.custom<void>((tui, _theme, keys, done) => {
+      let selected: Notice | undefined;
+      let displayed: Notice | undefined;
+      let detail = false;
+      let offset = 0;
+      let lastLine = 0;
+      const finish = () => {
+        close = undefined;
+        done();
+      };
+      close = finish;
+      return {
+        invalidate() {},
+        render(width) {
+          if (unlocked === false || close !== finish) return [];
+          const height = Math.max(1, tui.terminal.rows - 4);
+          const index = items.findIndex(item => item.id === selected?.id);
+          const current = items[index] ?? items[0];
+          if (!current || !same(selected, current)) {
+            detail = false;
+            offset = 0;
+          }
+          selected = current;
+          displayed = current;
+          const lines: string[] = [];
+          if (detail && current) {
+            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${plain(current.task)} · ${age(current)}m`);
+            const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
+              current.recommendation && `Recommendation: ${current.recommendation}`];
+            for (const field of body) {
+              if (field) lines.push(...wrapTextWithAnsi(plain(field), Math.max(1, width)));
+            }
+            lastLine = Math.max(0, lines.length - height);
+            offset = Math.min(offset, lastLine);
+          } else {
+            if (!current) lines.push("Inbox empty");
+            for (const [i, item] of items.entries()) {
+              if (!i || group(items[i - 1]) !== group(item)) lines.push(group(item));
+              const prefix = `${item === current ? ">" : " "} ${item.read ? "read" : "new"} ${item.urgent ? "URGENT " : ""}`;
+              lines.push(`${prefix}${age(item)}m ${plain(item.task)} ${plain(item.summary)}`);
+              if (item === current) offset = Math.max(0, lines.length - height);
+            }
+          }
+          const hint = detail ? "↑↓ scroll · Esc back" : "↑↓ move · Enter details · r read · Esc close";
+          return [...lines.slice(offset, offset + height), hint].map(line => truncateToWidth(line, width));
+        },
+        handleInput(data) {
+          if (close !== finish || unlocked === false) return;
+          if (keys.matches(data, "tui.select.cancel")) {
+            if (!detail) return finish();
+            detail = false;
+          } else {
+            const index = items.findIndex(item => same(selected, item));
+            if (index < 0) return;
+            const item = items[index];
+            const step = keys.matches(data, "tui.select.down") ? 1 : keys.matches(data, "tui.select.up") ? -1 : 0;
+            if (step) {
+              if (detail) offset = Math.min(lastLine, Math.max(0, offset + step));
+              else selected = items[index + step] ?? item;
+            } else if (!detail) {
+              const enter = keys.matches(data, "tui.select.confirm");
+              if (!same(displayed, item) || (!enter && !matchesKey(data, "r"))) return;
+              detail = enter;
+              offset = 0;
+              if (!item.read) mark({ id: item.id, rev: item.rev });
+            }
+          }
+          tui.requestRender();
+        },
+      };
+    }, { overlay: true, overlayOptions: { width: "90%" } });
+  }
+
+  function setUnlocked(value: boolean | undefined) {
+    if ((disposed && value) || (unlocked === false && value === undefined)) return;
+    unlocked = value;
+    if (!unlocked) {
+      clearPreview();
+      if (unlocked === false) close?.();
+      redraw();
+    }
+  }
+
+  function reset() {
+    snapshot = undefined;
+    items = [];
+    setUnlocked(false);
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearInterval(minute);
+    setUnlocked(false);
+    ctx.ui.setWidget("shephrd-inbox", undefined);
+  }
+
+  return { replace, reset, open, setUnlocked, dispose };
+}
+
+export function registerInboxShortcut(pi: Pick<ExtensionAPI, "registerShortcut">, current: (ctx: ExtensionContext) => ReturnType<typeof createInboxUI>) {
+  pi.registerShortcut("f6", { description: "Open Shephrd inbox", handler: async ctx => {
+    if (ctx.mode === "tui") await current(ctx)?.open();
+  } });
+}

@@ -28,8 +28,9 @@ func forward(ctx context.Context, cfg *config.Config, req Request, as string, st
 	if as != "" {
 		return writeError(stderr, fault.New("as_not_allowed", "over SSH the caller's identity comes from its key; --as is refused"))
 	}
+	viewer := viewerRequest(req.Argv)
 	var input []byte
-	if slices.Contains(req.Argv, "-") {
+	if !viewer && slices.Contains(req.Argv, "-") {
 		var err error
 		if input, err = io.ReadAll(io.LimitReader(stdin, 2<<20)); err != nil {
 			return writeError(stderr, err)
@@ -41,6 +42,7 @@ func forward(ctx context.Context, cfg *config.Config, req Request, as string, st
 	}
 	streaming := len(req.Argv) > 0 && (req.Argv[0] == "events" && slices.Contains(req.Argv, "--follow") ||
 		req.Argv[0] == "inbox" && len(req.Argv) > 1 && req.Argv[1] == "wait")
+	streaming = streaming || viewer && slices.Contains(req.Argv, "--watch")
 	var detail string
 	for attempt := 0; attempt < forwardAttempts; attempt++ {
 		if attempt > 0 {
@@ -50,7 +52,11 @@ func forward(ctx context.Context, cfg *config.Config, req Request, as string, st
 			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
 			}
 		}
-		cmd := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cfg.Home, string(envelope))
+		options := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
+		if viewer {
+			options = append(options, "-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none", "-o", "IdentitiesOnly=yes", "-o", "ForwardAgent=no", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2")
+		}
+		cmd := exec.CommandContext(ctx, "ssh", append(options, cfg.Home, string(envelope))...)
 		cmd.Env = append([]string{"PATH=" + getenv("PATH"), "HOME=" + getenv("HOME")}, config.Account(getenv)...)
 		if sock := getenv("SSH_AUTH_SOCK"); sock != "" {
 			cmd.Env = append(cmd.Env, "SSH_AUTH_SOCK="+sock)
@@ -70,12 +76,15 @@ func forward(ctx context.Context, cfg *config.Config, req Request, as string, st
 		case err != nil:
 			code = 255
 		}
-		if code != 255 {
+		if code != 255 && !(viewer && code < 0) {
 			stdout.Write(out.Bytes())
 			stderr.Write(errOut.Bytes())
 			return code
 		}
 		detail = strings.TrimSpace(errOut.String())
+		if viewer {
+			return writeError(stderr, &fault.Error{Kind: "transport_failed", Unknown: true, Message: "viewer connection lost; reconnect with inbox view to reconcile state"})
+		}
 		if streaming {
 			break
 		}
@@ -106,7 +115,7 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	if err := json.Unmarshal([]byte(getenv("SSH_ORIGINAL_COMMAND")), &req); err != nil {
 		return writeError(stderr, fault.New("usage", "the SSH command must be one Shephrd request: %v", err))
 	}
-	if !strings.HasPrefix(origin.As, "surface:") {
+	if !strings.HasPrefix(origin.As, "surface:") && !strings.HasPrefix(origin.As, "viewer:") {
 		req.CallToken = ""
 	}
 	req.Stdin = stdin

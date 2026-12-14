@@ -1,0 +1,242 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { createInboxUI, registerInboxShortcut, type Notice } from "./inbox-ui.ts";
+
+const result: Notice = {
+  id: 42, rev: "r7", task: "t_1", kind: "result", open: false, event: "task.result", request: 3, pending: true,
+  created: "2026-12-12T12:00:00Z", milestone: "completion",
+  summary: "SSH investigation complete", detail: "Port 443 verified", read: false,
+};
+const approval: Notice = {
+  id: 43, rev: "a", task: "t_2", kind: "decision", event: "task.question", request: 3, pending: true,
+  created: "2026-12-12T12:00:00Z", open: true,
+  summary: "Maintain fork?", options: ["yes", "no"], recommendation: "no", read: false,
+};
+const snapshot = (...items: Notice[]) => ({ version: 1 as const, working: 3, items });
+
+function harness() {
+  const marks: unknown[] = [];
+  let widget: any;
+  let overlay: any;
+  let shortcut: any;
+  const foreground = Object.freeze({ draft: "release pipe", cursor: 7, scroll: 45, streaming: true });
+  const tui = { terminal: { rows: 24 }, requestRender() {} };
+  const keys = { matches: (key: string, action: string) => action === `tui.select.${key}` };
+  const ctx = {
+    mode: "tui" as const,
+    ui: {
+      setWidget(name: string, factory: any) {
+        assert.equal(name, "shephrd-inbox");
+        if (factory) assert.equal(widget, undefined);
+        widget = factory?.(tui);
+      },
+      custom(factory: any, options: any) {
+        assert.equal(options.overlay, true);
+        assert.equal(overlay, undefined);
+        return new Promise<void>(resolve => {
+          overlay = factory(tui, {}, keys, () => { overlay = undefined; resolve(); });
+        });
+      },
+    } as any,
+  };
+  const view = createInboxUI(ctx, {
+    matchesKey: (data, key) => data === key,
+    truncateToWidth: (text, width) => text.slice(0, width),
+    wrapTextWithAnsi: (text, width) => text.match(new RegExp(`.{1,${width}}`, "gu")) ?? [],
+  }, mark => marks.push(mark))!;
+  registerInboxShortcut({ registerShortcut(key, options) {
+    assert.equal(key, "f6");
+    shortcut = options.handler;
+  } }, () => view);
+  return {
+    ...view, marks, tui,
+    focus: () => overlay ? "overlay" : foreground,
+    open: () => { void shortcut(ctx); },
+    press: (key: string) => overlay.handleInput(key),
+    screen: (width = 100) => overlay.render(width).join("\n"),
+    line(width = 100) {
+      const lines = widget.render(width);
+      assert.equal(lines.length, 1);
+      return lines[0];
+    },
+  };
+}
+
+test("completion while typing/streaming replaces one line only, without replay, digest or model", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-12T12:12:00Z") });
+  const h = harness();
+  const editor = h.focus();
+  h.setUnlocked(true);
+  h.replace(snapshot(approval));
+  h.replace(snapshot(approval, result));
+  assert.match(h.line(), /1 awaiting you · oldest 12m.*SSH investigation complete/);
+  assert.equal(h.focus(), editor);
+  t.mock.timers.tick(4999);
+  h.replace(snapshot(approval, result));
+  assert.match(h.line(), /SSH/);
+  t.mock.timers.tick(1);
+  assert.match(h.line(), /3 working · 1 unread/);
+  t.mock.timers.tick(60000);
+  assert.match(h.line(), /oldest 13m/);
+  h.replace(snapshot({ ...result, rev: "r8" }), true);
+  assert.match(h.line(), /0 awaiting you.*1 unread/);
+  assert.equal(h.focus(), editor);
+  assert.deepEqual(h.marks, []);
+});
+
+test("F6 groups, read-only actions and replacement preserve decisions until resolved", () => {
+  const h = harness();
+  const editor = h.focus();
+  h.setUnlocked(true);
+  const recent = { ...result, id: 2, read: true, summary: "Earlier" };
+  h.replace(snapshot(recent, result, approval));
+  h.open();
+  h.open();
+  assert.match(h.screen(), /Decisions.*Maintain fork.*Unread.*SSH.*Recent.*Earlier/s);
+  assert.deepEqual(h.marks, []);
+  h.press("confirm");
+  assert.match(h.screen(), /Option: yes.*Option: no.*Recommendation: no/s);
+  assert.deepEqual(h.marks, [{ id: 43, rev: "a" }]);
+  h.replace(snapshot(result, { ...approval, pending: false, read: true }));
+  h.press("cancel");
+  assert.match(h.screen(), /Decisions\n> read.*Maintain fork/);
+  h.press("down");
+  assert.match(h.screen(), /> new.*SSH/);
+  h.press("r");
+  assert.match(h.screen(), /> new.*SSH/);
+  h.replace(snapshot({ ...result, read: true }, { ...approval, read: true, open: false }));
+  assert.doesNotMatch(h.screen(), /Decisions|Unread/);
+  h.press("confirm");
+  assert.match(h.screen(), /Port 443/);
+  h.press("cancel");
+  h.press("cancel");
+  assert.equal(h.focus(), editor);
+  assert.deepEqual(h.marks, [{ id: 43, rev: "a" }, { id: 42, rev: "r7" }]);
+});
+
+test("never mark a replacement sight unseen or keep revised details open", () => {
+  const h = harness();
+  h.setUnlocked(true);
+  h.replace(snapshot(result));
+  h.open();
+  h.screen();
+  h.replace(snapshot({ ...result, rev: "r8" }), true);
+  h.press("r");
+  assert.deepEqual(h.marks, []);
+  h.screen();
+  h.press("confirm");
+  assert.match(h.screen(), /Port 443/);
+  h.replace(snapshot(result), true);
+  assert.doesNotMatch(h.screen(), /Port 443/);
+  h.replace(snapshot());
+  assert.match(h.screen(), /empty/);
+  assert.deepEqual(h.marks, [{ id: 42, rev: "r8" }]);
+  h.dispose();
+});
+
+test("unknown allows explicit details but only confirmed unlock allows previews", () => {
+  const h = harness();
+  const editor = h.focus();
+  h.replace(snapshot());
+  h.replace(snapshot(result));
+  h.open();
+  assert.match(h.screen(), /SSH/);
+  assert.deepEqual(h.marks, []);
+  h.press("confirm");
+  assert.match(h.screen(), /Port 443/);
+  h.press("cancel");
+  h.press("cancel");
+  assert.equal(h.focus(), editor);
+  h.setUnlocked(true);
+  assert.doesNotMatch(h.line(), /SSH/);
+  h.replace(snapshot({ ...result, rev: "r8", summary: "secret\n\x1b[31m" }));
+  assert.match(h.line(), /secret/);
+  assert.doesNotMatch(h.line(), /[\n\x1b]/);
+  h.open();
+  assert.doesNotMatch(h.screen(), /\x1b/);
+  h.setUnlocked(false);
+  assert.equal(h.focus(), editor);
+  assert.doesNotMatch(h.line(), /secret/);
+  h.dispose();
+  h.open();
+  assert.equal(h.focus(), editor);
+});
+
+test("only requested milestones preview, never routine history or mere blocking", () => {
+  const h = harness();
+  h.setUnlocked(true);
+  h.replace(snapshot());
+  const routine = ["retry", "intermediate", "progress", "cleanup", "blocked"].map((event, id): Notice =>
+    ({ ...result, event, kind: event === "blocked" ? "blocker" : "update", id, milestone: undefined }));
+  h.replace(snapshot(...routine));
+  assert.doesNotMatch(h.line(), /URGENT|SSH/);
+  const opened = { ...result, id: 7, summary: "PR opened", milestone: "requested" as const };
+  h.replace(snapshot(opened));
+  assert.match(h.line(), /PR opened/);
+  h.replace(snapshot(opened, { ...result, summary: "PR merged" }));
+  assert.match(h.line(), /PR merged/);
+  h.replace(snapshot({ ...opened, id: 8, summary: "Cleanup requested and done" }));
+  assert.match(h.line(), /Cleanup requested/);
+  h.dispose();
+});
+
+test("request preferences cross tasks, never hide urgency/approval or leak to next request", () => {
+  for (const preference of ["completion", "updates", "intervention", "background", "summary"] as const) {
+    const h = harness();
+    h.setUnlocked(true);
+    h.replace(snapshot());
+    const prefs = new Map([[3, preference]]);
+    const decision = { ...approval, urgent: true, read: true };
+    h.replace(snapshot(decision, { ...result, task: "child", milestone: "requested" }), false, prefs);
+    assert.equal(h.line().includes("SSH"), preference === "updates");
+    h.replace(snapshot(decision, { ...result, rev: "final" }), false, prefs);
+    assert.equal(h.line().includes("SSH"), preference === "completion" || preference === "updates");
+    assert.match(h.line(), /URGENT.*1 awaiting you/);
+    h.open();
+    assert.match(h.screen(), /Decisions.*URGENT.*SSH/s);
+    h.replace(snapshot({ ...result, id: 55, request: 4 }), false, prefs);
+    assert.match(h.line(), /SSH/);
+    h.dispose();
+  }
+});
+
+test("V1 baseline and disconnect reset", () => {
+  const h = harness();
+  const editor = h.focus();
+  h.setUnlocked(true);
+  const item: Notice = {
+    id: 42, rev: "r7", kind: "decision", task: "t_1", summary: "Approve?", read: false,
+    pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
+  };
+  h.replace({ version: 1, working: 1, items: [item] }, true);
+  assert.match(h.line(), /1 awaiting you.*1 working/);
+  h.open();
+  assert.match(h.screen(), /Decisions.*Approve/s);
+  h.reset();
+  assert.equal(h.focus(), editor);
+  assert.doesNotMatch(h.line(), /Approve|1 awaiting/);
+  h.replace(snapshot(result), true);
+  h.setUnlocked(true);
+  assert.doesNotMatch(h.line(), /SSH/);
+  assert.deepEqual(h.marks, []);
+  h.dispose();
+});
+
+test("bounded navigation and detail scrolling on resize", () => {
+  const h = harness();
+  h.setUnlocked(true);
+  h.replace(snapshot(...Array.from({ length: 30 }, (_, id) => ({ ...result, id, task: `task${id}` }))));
+  h.open();
+  h.tui.terminal.rows = 8;
+  h.screen(25);
+  for (let i = 0; i < 29; i++) h.press("down");
+  assert.match(h.screen(25), /> new.*task29/);
+  h.press("up");
+  h.screen();
+  h.press("confirm");
+  assert.doesNotMatch(h.screen(8), /443/);
+  for (let i = 0; i < 10; i++) h.press("down");
+  assert.match(h.screen(8), /443/);
+  assert.ok(h.screen(8).split("\n").every((line: string) => line.length <= 8));
+  h.dispose();
+});
