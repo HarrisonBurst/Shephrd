@@ -498,7 +498,11 @@ func Send(tx *store.Tx, c Caller, t *Task, body string, replyTo int64) (int64, e
 	case t.Role == "driver" && replyTo == 0:
 		_, err = tx.Exec(`INSERT INTO requests (task, seq, state) VALUES (?, ?, 'open')`, t.ID, seq)
 	case t.Role == "driver" && request != 0:
-		_, err = tx.Exec(`UPDATE requests SET state = 'open' WHERE task = ? AND seq = ? AND state = 'asked'`, t.ID, request)
+		_, err = tx.Exec(`UPDATE requests SET state = 'open'
+			WHERE task = ? AND seq = ? AND state = 'asked' AND NOT EXISTS (
+				SELECT 1 FROM events WHERE task = requests.task AND name = 'task.question'
+				AND seq > ? AND json_extract(data, '$.request') = requests.seq
+			)`, t.ID, request, replyTo)
 	}
 	if err != nil {
 		return 0, err
