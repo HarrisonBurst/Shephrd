@@ -17,33 +17,61 @@ func TaskStatuses(q Querier, ids ...int64) (map[int64]TaskStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT t.id, t.state, t.attempt,
+	err = visitStatuses(q, `t.id IN (SELECT value FROM json_each(?))`, string(keys), func(id, root int64, status TaskStatus) {
+		statuses[id] = status
+	})
+	return statuses, err
+}
+
+type TreeCounts struct {
+	ActiveTrees  int `json:"active_trees"`
+	UnknownTrees int `json:"unknown_trees"`
+}
+
+func DriverTreeCounts(q Querier, driver string) (TreeCounts, error) {
+	active, unknown := make(map[int64]bool), make(map[int64]bool)
+	err := visitStatuses(q, `t.root IN (SELECT id FROM tasks WHERE parent IS NULL AND driver = ?)`, driver, func(id, root int64, status TaskStatus) {
+		switch status.ExecutionState {
+		case "running":
+			active[root] = true
+		case "unknown":
+			unknown[root] = true
+		}
+	})
+	if err != nil {
+		return TreeCounts{}, err
+	}
+	return TreeCounts{ActiveTrees: len(active), UnknownTrees: len(unknown)}, nil
+}
+
+func visitStatuses(q Querier, where, arg string, visit func(id, root int64, status TaskStatus)) error {
+	rows, err := q.Query(`SELECT t.id, t.root, t.state, t.attempt,
 		(t.attempt = 0 OR a.n IS NOT NULL) AND t.run IS r.id,
 		COALESCE(r.attempt, 0), COALESCE(r.liveness, ''), COALESCE(r.launch_state, ''),
 		COALESCE(r.pid, 0), COALESCE(r.start_time, ''), COALESCE(r.stop_reason, ''),
 		COALESCE(r.exited_at, ''), r.exit_status IS NOT NULL
 		FROM tasks t LEFT JOIN attempts a ON a.task = t.id AND a.n = t.attempt
 		LEFT JOIN runs r ON r.task = t.id AND r.generation = (SELECT MAX(generation) FROM runs WHERE task = t.id)
-		WHERE t.id IN (SELECT value FROM json_each(?))`, string(keys))
+		WHERE `+where, arg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, attempt int64
+		var id, root, attempt int64
 		var state string
 		var current, hasStatus bool
 		var r Run
-		if err := rows.Scan(&id, &state, &attempt, &current, &r.Attempt, &r.Liveness, &r.LaunchState,
+		if err := rows.Scan(&id, &root, &state, &attempt, &current, &r.Attempt, &r.Liveness, &r.LaunchState,
 			&r.PID, &r.Start, &r.StopReason, &r.Exited, &hasStatus); err != nil {
-			return nil, err
+			return err
 		}
 		if state == "running" {
 			state = "open"
 		}
-		statuses[id] = TaskStatus{state, executionState(attempt, current, &r, hasStatus)}
+		visit(id, root, TaskStatus{state, executionState(attempt, current, &r, hasStatus)})
 	}
-	return statuses, rows.Err()
+	return rows.Err()
 }
 
 func executionState(attempt int64, current bool, r *Run, hasStatus bool) string {

@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"encoding/json"
 	"testing"
 
 	"shephrd/internal/store"
@@ -75,6 +76,85 @@ func TestTaskStatuses(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDriverTreeCounts(t *testing.T) {
+	f := newFixture(t)
+	root := f.must(f.create(main, NewTask{Role: "driver", Repo: "api", Objective: "Delegate"}))
+	nested := f.must(f.create(run(root), NewTask{Role: "driver", Repo: "api", Objective: "Coordinate"}))
+	worker := NewTask{Repo: "api", Objective: "Work"}
+	leaf := f.must(f.create(run(nested), worker))
+	sibling := f.must(f.create(run(nested), worker))
+	standalone := f.must(f.create(main, worker))
+	err := f.write(func(tx *store.Tx) error {
+		check := func(owner string, active, unknown int) {
+			t.Helper()
+			got, err := DriverTreeCounts(tx, owner)
+			if err != nil || got != (TreeCounts{active, unknown}) {
+				t.Fatalf("%s: got %+v, %v; want %d active, %d unknown", owner, got, err, active, unknown)
+			}
+		}
+		check("driver:other", 0, 0)
+		if _, err := tx.Exec(`UPDATE tasks SET state = 'running', wake_at = created_at WHERE id = ?`, root.ID); err != nil {
+			return err
+		}
+		check("driver:main", 0, 0)
+		for _, task := range []*Task{leaf, sibling, standalone} {
+			a, err := AllocateAttempt(tx, task, task.Target, func(int64) (string, string) { return "/w", "b" }, 0)
+			if err != nil {
+				return err
+			}
+			if err := AdoptAttempt(tx, "system", task, a); err != nil {
+				return err
+			}
+			r, _, err := BeginLaunch(tx, "system", task, "start", func(int64) string { return "/r" })
+			if err != nil {
+				return err
+			}
+			if task == leaf {
+				check("driver:main", 0, 0)
+			}
+			if err := AdmitLaunch(tx, r, LaunchProtocol, int(r.ID), "start"); err != nil {
+				return err
+			}
+			if err := ReadyLaunch(tx, r, int(r.ID), "start", ""); err != nil {
+				return err
+			}
+			if task != standalone {
+				check("driver:main", 1, 0)
+			}
+		}
+		check("driver:main", 2, 0)
+		if _, err := tx.Exec(`UPDATE tasks SET state = 'waiting' WHERE id = ?`, root.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE runs SET liveness = 'unknown' WHERE task = ?`, sibling.ID); err != nil {
+			return err
+		}
+		check("driver:main", 2, 1)
+		check("driver:other", 0, 0)
+		if err := Adopt(tx, main, root, "driver:other"); err != nil {
+			return err
+		}
+		check("driver:main", 1, 0)
+		check("driver:other", 1, 1)
+		if _, err := tx.Exec(`UPDATE runs SET stop_reason = 'stop' WHERE task = ?`, leaf.ID); err != nil {
+			return err
+		}
+		check("driver:other", 0, 1)
+		if _, err := tx.Exec(`UPDATE tasks SET run = NULL WHERE id IN (?, ?)`, leaf.ID, standalone.ID); err != nil {
+			return err
+		}
+		check("driver:other", 0, 1)
+		check("driver:main", 0, 1)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := json.Marshal(TreeCounts{}); err != nil || string(data) != `{"active_trees":0,"unknown_trees":0}` {
+		t.Fatalf("empty counts: %s, %v", data, err)
 	}
 }
 
