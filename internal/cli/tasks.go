@@ -105,6 +105,27 @@ func taskCreate(a *app) *cobra.Command {
 	return cmd
 }
 
+type taskView struct {
+	*coord.Task
+	coord.TaskStatus
+}
+
+func taskViews(q coord.Querier, tasks []*coord.Task) ([]taskView, error) {
+	ids := make([]int64, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+	}
+	statuses, err := coord.TaskStatuses(q, ids...)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]taskView, len(tasks))
+	for i, t := range tasks {
+		views[i] = taskView{t, statuses[t.ID]}
+	}
+	return views, nil
+}
+
 func taskShow(a *app) *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
@@ -114,40 +135,57 @@ func taskShow(a *app) *cobra.Command {
 	}
 	cmd.Flags().IntVar(&limit, "events", 50, "how many of the latest log events to include")
 	cmd.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
-		_, db, t, err := a.readTask(args[0])
+		caller, err := a.identity()
 		if err != nil {
 			return nil, err
 		}
-		deps, ready, err := coord.Dependencies(db, t.ID)
+		db, err := a.store()
 		if err != nil {
 			return nil, err
 		}
-		children, err := coord.Query(db, `t.parent = ?`, t.ID)
+		tx, err := db.Snapshot(a.ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		t, err := coord.Get(tx, caller, args[0])
+		if err != nil {
+			return nil, err
+		}
+		deps, ready, err := coord.Dependencies(tx, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		children, err := coord.Query(tx, `t.parent = ?`, t.ID)
 		if err != nil {
 			return nil, err
 		}
 		for i, child := range children {
 			children[i] = child.Summary()
 		}
-		requests, err := coord.Requests(db, t.ID)
+		requests, err := coord.Requests(tx, t.ID)
 		if err != nil {
 			return nil, err
 		}
-		events, err := db.TaskEvents(a.ctx, t.ID, limit)
+		events, err := store.TaskEvents(a.ctx, tx, t.ID, limit)
 		if err != nil {
 			return nil, err
 		}
-		data, err := coord.PluginData(db, t.ID)
+		data, err := coord.PluginData(tx, t.ID)
 		if err != nil {
 			return nil, err
 		}
-		out := map[string]any{"task": t, "dependencies": deps, "children": children, "events": events, "data": data}
+		shown, err := taskViews(tx, append([]*coord.Task{t}, children...))
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"task": shown[0], "dependencies": deps, "children": shown[1:], "events": events, "data": data}
 		if t.ArtifactID != 0 {
-			if out["artifact"], err = artifact.Load(db, t.ArtifactID); err != nil {
+			if out["artifact"], err = artifact.Load(tx, t.ArtifactID); err != nil {
 				return nil, err
 			}
 		}
-		if out["landings"], err = artifact.Landings(db, t.ID); err != nil {
+		if out["landings"], err = artifact.Landings(tx, t.ID); err != nil {
 			return nil, err
 		}
 		if t.State == "queued" {
@@ -184,11 +222,16 @@ func taskList(a *app) *cobra.Command {
 		if err != nil {
 			return nil, err
 		}
+		tx, err := db.Snapshot(a.ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
 		var base string
 		var args []any
 		switch {
 		case parent != "":
-			_, _, p, err := a.readTask(parent)
+			p, err := coord.Get(tx, caller, parent)
 			if err != nil {
 				return nil, err
 			}
@@ -211,14 +254,26 @@ func taskList(a *app) *cobra.Command {
 				args = append(args, value)
 			}
 		}
-		tasks, err := coord.Query(db, strings.Join(where, " AND "), args...)
+		tasks, err := coord.Query(tx, strings.Join(where, " AND "), args...)
 		if err != nil {
 			return nil, err
 		}
 		for i, t := range tasks {
 			tasks[i] = t.Summary()
 		}
-		return map[string]any{"tasks": tasks}, nil
+		shown, err := taskViews(tx, tasks)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"tasks": shown}
+		if caller.Kind == "driver" {
+			counts, err := coord.DriverTreeCounts(tx, caller.String())
+			if err != nil {
+				return nil, err
+			}
+			out["active_trees"], out["unknown_trees"] = counts.ActiveTrees, counts.UnknownTrees
+		}
+		return out, nil
 	})
 	return cmd
 }

@@ -61,6 +61,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) Snapshot(ctx context.Context) (*sql.Tx, error) {
+	return s.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("migrate store: %w", err)
@@ -166,22 +170,24 @@ type Event struct {
 }
 
 func (s *Store) Events(ctx context.Context, after int64, limit int) ([]Event, error) {
-	return s.events(ctx, `WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	return readEvents(ctx, s, `WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
 }
 
 // TaskEvents returns a task's latest events, oldest first.
-func (s *Store) TaskEvents(ctx context.Context, task int64, limit int) ([]Event, error) {
-	events, err := s.events(ctx, `WHERE task = ? ORDER BY seq DESC LIMIT ?`, task, limit)
+func TaskEvents(ctx context.Context, tx *sql.Tx, task int64, limit int) ([]Event, error) {
+	events, err := readEvents(ctx, tx, `WHERE task = ? ORDER BY seq DESC LIMIT ?`, task, limit)
 	slices.Reverse(events)
 	return events, err
 }
 
 // EventsWhere reads events matching a condition on the events table.
 func (s *Store) EventsWhere(ctx context.Context, where string, args ...any) ([]Event, error) {
-	return s.events(ctx, where, args...)
+	return readEvents(ctx, s, where, args...)
 }
 
-func (s *Store) events(ctx context.Context, where string, args ...any) ([]Event, error) {
+func readEvents(ctx context.Context, s interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, where string, args ...any) ([]Event, error) {
 	rows, err := s.QueryContext(ctx, `SELECT seq, name, time, COALESCE(task, 0), COALESCE(attempt, 0), COALESCE(run, 0), caller, data
 		FROM events `+where, args...)
 	if err != nil {

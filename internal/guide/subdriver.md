@@ -52,6 +52,6 @@ A long turn is a signal. If a command warns `turn_long`, delegate the remaining 
 
 ## Reference: recovery
 
-- `shephrd task show <task>` shows a child's state, log and dependencies; `shephrd task log <task>` shows its session output.
+- `shephrd task show <task>` shows a child's state, log and dependencies. On request, distinguish `task_state` from `execution_state`: open can be idle and unknown never proves exit; `shephrd task log <task>` shows its session output.
 - A held child names its reason. `shephrd task resume <task>` continues its attempt; `shephrd task retry <task>` starts a new attempt from a fresh base.
 - `shephrd task stop <task>` stops a running child.

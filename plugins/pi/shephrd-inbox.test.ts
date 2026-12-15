@@ -231,6 +231,22 @@ test("only rendered revisions reach home; read approvals stay open until replace
   h.stop();
 });
 
+test("V1 activity replaces running roots without inferring activity from older snapshots", async () => {
+  const h = harness({}, true, true);
+  h.entries.push(marker);
+  h.start();
+  const legacy = { ...empty, working: 5 };
+  await h.send({ ...legacy, active_trees: 0, unknown_trees: 2 });
+  assert.equal(h.status(), "0 awaiting you · 0 working · 2 unknown · 0 unread · F6 inbox");
+  await h.send({ ...legacy, active_trees: 0, unknown_trees: 0 });
+  assert.equal(h.status(), "0 awaiting you · 0 working · 0 unread · F6 inbox");
+  await h.send(legacy);
+  assert.equal(h.status(), "0 awaiting you · 5 running roots · 0 unread · F6 inbox");
+  assert.deepEqual(h.views, []);
+  assert.deepEqual(h.marks, []);
+  h.stop();
+});
+
 test("failed receipts, reconnect and reload never replay a mark or restore stale UI", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const h = harness({}, true, true);
@@ -352,6 +368,11 @@ test("malformed, incompatible, duplicate or incomplete input fails closed", asyn
   const invalid = [{ options: [null] }, { detail: {} }, { milestone: true }, { urgent: 1 }, { recommendation: [] }, { kind: "other" }, { pending: null }, { open: 1 }, { event: "" },
     { request: 1.5 }, { created: "2026-02-30T12:00:00Z" }, { created: "2026-01-01" }];
   for (const value of ["{", { ...snapshot, version: 2 }, { version: 1 }, { ...snapshot, working: -1 },
+    ...[undefined, null, "1", false, -1, 0.5, Number.MAX_SAFE_INTEGER + 1].flatMap(value => [
+      { ...snapshot, active_trees: value, unknown_trees: 0 },
+      { ...snapshot, active_trees: 0, unknown_trees: value },
+      { ...snapshot, working: value, active_trees: 0, unknown_trees: 0 },
+    ]),
     ...invalid.map(fields => ({ ...snapshot, items: [{ ...item, ...fields }] })),
     { ...snapshot, items: [item, item] }, { ...snapshot, items: [item, { ...item, id: 1, rev: "" }] }]) {
     const h = harness();

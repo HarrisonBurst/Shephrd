@@ -8,9 +8,10 @@ import (
 )
 
 type InboxSnapshot struct {
-	Version int            `json:"version"`
-	Working int            `json:"working"`
-	Items   []Notification `json:"items"`
+	Version int `json:"version"`
+	Working int `json:"working"`
+	*TreeCounts
+	Items []Notification `json:"items"`
 }
 
 type Notification struct {
@@ -28,7 +29,16 @@ type Notification struct {
 }
 
 func InboxView(q Querier, driver string) (InboxSnapshot, error) {
-	return inboxView(q, driver, nil)
+	view, err := inboxView(q, driver, nil)
+	if err != nil {
+		return InboxSnapshot{}, err
+	}
+	counts, err := DriverTreeCounts(q, driver)
+	if err != nil {
+		return InboxSnapshot{}, err
+	}
+	view.TreeCounts = &counts
+	return view, nil
 }
 
 func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {

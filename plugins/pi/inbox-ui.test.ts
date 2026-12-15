@@ -75,7 +75,7 @@ test("completion while typing/streaming replaces one line only, without replay, 
   h.replace(snapshot(approval, result));
   assert.match(h.line(), /SSH/);
   t.mock.timers.tick(1);
-  assert.match(h.line(), /3 working · 1 unread/);
+  assert.match(h.line(), /3 running roots · 1 unread/);
   t.mock.timers.tick(60000);
   assert.match(h.line(), /oldest 13m/);
   h.replace(snapshot({ ...result, rev: "r8" }), true);
@@ -209,14 +209,16 @@ test("V1 baseline and disconnect reset", () => {
     pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
   };
   h.replace({ version: 1, working: 1, items: [item] }, true);
-  assert.match(h.line(), /1 awaiting you.*1 working/);
+  assert.match(h.line(), /1 awaiting you.*1 running roots/);
   h.open();
   assert.match(h.screen(), /Decisions.*Approve/s);
   h.reset();
   assert.equal(h.focus(), editor);
   assert.doesNotMatch(h.line(), /Approve|1 awaiting/);
-  h.replace(snapshot(result), true);
+  h.replace({ ...snapshot(result), active_trees: 1, unknown_trees: 2 }, true);
   h.setUnlocked(true);
+  assert.match(h.line(), /1 working · 2 unknown · 1 unread · F6 inbox/);
+  assert.ok(h.line(22).length <= 22);
   assert.doesNotMatch(h.line(), /SSH/);
   assert.deepEqual(h.marks, []);
   h.dispose();

@@ -27,7 +27,7 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 
 When the user asks what happened, answer directly from the relevant reads below. This is not a new investigation or an inbox handling turn. Do not start a watch, poll, inject updates or prepare an automatic digest.
 
-- What's active? `shephrd task list` lists your top-level tasks. Use `shephrd task show <task>` for details, including children.
+- What's active? Pull `shephrd task list` for your top-level tasks and owner-wide counts. `active_trees` counts roots with running execution anywhere below or at the root. `unknown_trees` counts uncertainty separately and may overlap. Use `shephrd task show <task>` for children. An open task (`state: running`) may be idle. Check `execution_state`; unknown is not proof of activity or safe exit. Report status on request, not by polling.
 - What came back? Match result events to requests in `shephrd task show <task>`. It shows the latest 50 events by default. For older results, increase the count with `shephrd task show <task> --events 200`. Include the task ID and distinguish answered requests from unfinished work and acceptance.
 - What needs me? `shephrd inbox` lists pending items, not just decisions. Check the current task and request before describing an outstanding question or approval. An unacknowledged item may already have an answer.
 - Why? On an authorized local main, `shephrd main decisions` lists up to 100 recent recorded decisions. Match the task and intent; summarize the choice, reason and action or pause. If evidence is missing, ambiguous or inaccessible, say so. Never switch identity or infer approval.

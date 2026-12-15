@@ -44,6 +44,52 @@ def inbox():
     return json.loads(subprocess.check_output(['shephrd', 'inbox']))['items']
 
 
+def tree_workflow():
+    def cli(*args, **kwargs):
+        return json.loads(subprocess.check_output(['shephrd', *args], **kwargs))
+
+    def check(children, *, check_display=True):
+        active = int('running' in children)
+        wait(lambda: [t['execution_state'] for t in cli('task', 'list', '--all')['tasks']] == ['idle', *children])
+        listed = cli('task', 'list')
+        shown = cli('task', 'show', 't_1')
+        root, = listed['tasks']
+        for task in [root, shown['task']]:
+            assert (task['state'], task['task_state'], task['execution_state']) == ('running', 'open', 'idle')
+        assert [t['execution_state'] for t in shown['children']] == children
+        view = cli('inbox', 'view', env=dict(os.environ, SHEPHRD_VIEWER_FILE=os.environ['SHEPHRD_PI_PASSIVE_FILE']))
+        for snapshot in [listed, view]:
+            assert (snapshot['active_trees'], snapshot['unknown_trees']) == (active, 0), snapshot
+        assert view['working'] == 1 and view['items'] == []
+        if check_display:
+            wait(lambda: f'{active} working'.encode() in screen)
+        assert not path('calls').exists()
+        print(children, 'active', active, 'unknown 0 legacy 1')
+
+    for restart in [False, True]:
+        with subprocess.Popen(['shephrd', 'daemon']) as daemon:
+            try:
+                wait(lambda: not cli('task', 'list').get('warnings'))
+                if restart:
+                    watcher, = watchers()
+                    os.kill(watcher, signal.SIGKILL)
+                    screen.clear()
+                    wait(lambda: len(watchers()) == 1 and watcher not in watchers())
+                check(['running', 'running'])
+                if not restart:
+                    daemon.kill()
+                    continue
+                path('.fakeharness/one').touch()
+                check(['idle', 'running'], check_display=False)
+                screen.clear()
+                path('.fakeharness/two').touch()
+                check(['idle', 'idle'])
+                db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
+                assert db.execute('select task, liveness from runs order by task').fetchall() == [(i, 'exited') for i in (1, 2, 3)]
+            finally:
+                daemon.terminate()
+
+
 def manual_workflow():
     global pid, fd
     db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
@@ -114,6 +160,9 @@ try:
     wait(lambda: b'passive.ts' in screen)
     send(b'/shephrd-inbox on\r')
     wait(lambda: b'F6 inbox' in screen)
+    if os.environ.get('WORKFLOW') == 'tree':
+        tree_workflow()
+        sys.exit(0)
     if pi == 'manual':
         manual_workflow()
         sys.exit(0)
