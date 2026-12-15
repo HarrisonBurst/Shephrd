@@ -6,7 +6,7 @@ import { createShephrdInbox, type InboxView } from "./inbox-client.ts";
 
 const item = {
   id: 42, rev: "r7", kind: "decision", task: "t_1", summary: "Approve?", read: false,
-  pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
+  question: 7, decision: "awaiting_you", unread: false, pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
 };
 const snapshot = { version: 1, working: 1, items: [item] };
 const empty = { version: 1, working: 0, items: [] };
@@ -92,7 +92,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
   };
 }
 
-const completion = { ...item, id: 7, open: false, kind: "result", event: "task.result", milestone: "completion", summary: "Done" };
+const completion = { ...item, question: undefined, decision: undefined, unread: true, id: 7, open: false, kind: "result", event: "task.result", milestone: "completion", summary: "Done" };
 
 test("legacy markers and tools cannot select the passive watcher", async () => {
   const h = harness();
@@ -147,7 +147,7 @@ test("opted-in streaming TUI uses policy, preserves draft and keeps notification
   assert.match(h.status(), /1 awaiting you.*Done/);
   assert.equal(h.focus(), h.draft);
   h.open();
-  assert.match(h.list(), /Decisions.*Approve.*Unread.*Done/s);
+  assert.match(h.list(), /Awaiting you.*Approve.*Unread.*Done/s);
   h.press("cancel");
   assert.equal(h.focus(), h.draft);
   h.open();
@@ -212,14 +212,14 @@ test("only rendered revisions reach home; read approvals stay open until replace
   h.press("r");
   h.press("confirm");
   assert.deepEqual(h.marks, []);
-  assert.match(h.list(), /new/);
+  assert.doesNotMatch(h.list(), /> read/);
   h.press("confirm");
   assert.match(h.list(), /Recommendation: Wait/);
   h.press("cancel");
   await setImmediate();
-  assert.match(h.list(), /new/);
+  assert.doesNotMatch(h.list(), /> read/);
   await h.send({ ...snapshot, items: [{ ...revised, read: true }, completion] });
-  assert.match(h.list(), /Decisions.*read.*Approve/s);
+  assert.match(h.list(), /Awaiting you.*read.*Approve/s);
   h.press("down");
   h.press("r");
   h.list();
@@ -262,7 +262,7 @@ test("failed receipts, reconnect and reload never replay a mark or restore stale
     h.list();
     h.press("r");
     await setImmediate();
-    assert.match(h.list(), /new/);
+    assert.doesNotMatch(h.list(), /> read/);
   }
   h.streams[0].lines.push(null);
   await setImmediate();
@@ -365,7 +365,7 @@ test("EOF clears the view, reconnect starts fresh and shutdown cancels retry", a
 });
 
 test("malformed, incompatible, duplicate or incomplete input fails closed", async () => {
-  const invalid = [{ options: [null] }, { detail: {} }, { milestone: true }, { urgent: 1 }, { recommendation: [] }, { kind: "other" }, { pending: null }, { open: 1 }, { event: "" },
+  const invalid = [{ unread: 1 }, { decision: "yes" }, { closed: "false" }, { question: -1 }, { options: [null] }, { detail: {} }, { milestone: true }, { urgent: 1 }, { recommendation: [] }, { kind: "other" }, { pending: null }, { open: 1 }, { event: "" },
     { request: 1.5 }, { created: "2026-02-30T12:00:00Z" }, { created: "2026-01-01" }];
   for (const value of ["{", { ...snapshot, version: 2 }, { version: 1 }, { ...snapshot, working: -1 },
     ...[undefined, null, "1", false, -1, 0.5, Number.MAX_SAFE_INTEGER + 1].flatMap(value => [

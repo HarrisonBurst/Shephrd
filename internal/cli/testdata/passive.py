@@ -119,7 +119,7 @@ def manual_workflow():
     wait(lambda: b'StreamingEnd' in screen and effects() == (1, 1, 1))
     assert scalar("select count(*) from requests where task=1 and state='open'") == 1
     path('.fakeharness/questions').touch()
-    wait(lambda: b'2 awaiting you' in screen)
+    wait(lambda: b'2 waiting on main' in screen)
     send(b'\x1b[17~')
     wait(lambda: b'ApproveAmber' in screen and b'WhichRegion' in screen)
     send(b'\x1b')
@@ -130,14 +130,14 @@ def manual_workflow():
     assert len(pending) == 2
     old, = watchers()
     send(b'/reload\r')
-    wait(lambda: b'2 awaiting you' in screen and old not in watchers())
+    wait(lambda: b'2 waiting on main' in screen and old not in watchers())
     assert len(watchers()) == 1
     send(b'/quit\r')
     wait(lambda: not watchers())
     os.close(fd)
     os.waitpid(pid, 0)
     pid, fd = launch()
-    wait(lambda: b'2 awaiting you' in screen)
+    wait(lambda: b'2 waiting on main' in screen)
     assert len(watchers()) == 1 and inbox() == pending
     history = (root / 'tui/foreground.jsonl').read_text()
     assert 'KeepChatting' in history and 'Shephrd: main driver' in history
@@ -171,7 +171,10 @@ try:
     send(b'Draft')
     wait(lambda: b'Draft' in screen)
     path('.fakeharness/go').touch()
-    wait(lambda: b'1 awaiting you' in screen and b'1 unread' in screen)
+    wait(lambda: b'1 waiting on main' in screen and b'1 unread' in screen)
+    q = next(item for item in inbox() if item['task'] == 't_2')
+    subprocess.check_output(['shephrd', 'task', 'escalate', 't_2', str(q['question']), '--rev', q['rev']])
+    wait(lambda: b'1 awaiting you' in screen)
     assert b'QuartzPassed' not in screen and b'ApproveAmber' not in screen
     send(b'\x1b[17~')
     wait(lambda: b'ApproveAmber' in screen and b'QuartzPassed' in screen)

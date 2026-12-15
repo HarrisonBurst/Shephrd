@@ -152,7 +152,8 @@ Each command's behavior is defined by the spec named in its row.
 | `repo add`, `repo list` | Register and list repositories | [Coordination](coordination.md) |
 | `task create` | Create a root task, or a child task from a driver run, with `--after <task>` dependencies and `--until merged` | [Coordination](coordination.md) |
 | `task show`, `task list` | Read a task with its children and log, or list a subtree. Each task and child summary adds `task_state` (stored `running` becomes `open`) and `execution_state` without changing `state` or `--state`. Driver lists also include owner-wide `active_trees` and `unknown_trees` regardless of filters; run callers get no owner counts. These are [pull-only observations](execution.md#execution-counts-by-owned-tree), not permission to start or retry | [Coordination](coordination.md) |
-| `task send` | Send a message or, with `--reply-to`, a reply | [Coordination](coordination.md), [notification](notifications.md) |
+| `task escalate`, `task withdraw` | Owning main routes an exact question with its current `--rev` | [Coordination](coordination.md) |
+| `task send` | Send a message or, with `--reply-to`, a reply (include `--rev` after routing) | [Coordination](coordination.md), [notification](notifications.md) |
 | `task cancel`, `task adopt`, `task note` | Cancel a task that has nothing to lose, adopt a root, record an owner's note | [Coordination](coordination.md) |
 | `task data set` | Write the caller's plugin data namespace on a task | [Coordination](coordination.md) |
 | `task start`, `task resume`, `task retry` | Start a run on a new attempt, the same attempt, or a new attempt after a previous one | [Execution](execution.md) |
@@ -163,7 +164,7 @@ Each command's behavior is defined by the spec named in its row.
 | `report progress`, `notify`, `question`, `result`, `blocker`, `note` | A run reports on its own task; `notify` optionally accepts `--request <seq>` on a driver task without changing that request | [Notification](notifications.md) |
 | `inbox view [--watch]`, `inbox mark <id> read --rev <revision>` | Scoped viewer only, never operational handling | Scoped viewer below |
 | `inbox viewer issue local <path>`, `inbox viewer issue ssh`, `inbox viewer list`, `inbox viewer revoke <id>` | Home operator only | Scoped viewer below |
-| `inbox`, `inbox wait --after <item>`, `inbox ack <item>` | The owner reads or watches its pending items, then explicitly acknowledges handled ones | [Notification](notifications.md) |
+| `inbox [--all]`, `inbox wait --after <item>`, `inbox ack <item>` | The owner reads or watches its pending items, then explicitly acknowledges handled ones | [Notification](notifications.md) |
 | `surface submit --thread <id> <text|->` | Surface-only bounded input, with the envelope `--key` as a surface-scoped retry key | [Surface mailbox](#surface-mailbox-substrate) |
 | `surface replies --thread <id> [--after <id>]`, `surface ack --thread <id> <cursor>` | Surface-only output page and durable acknowledgement for that surface/thread | [Surface mailbox](#surface-mailbox-substrate) |
 | `main pending [--after <id>]`, `main reply <input-id> <text|->`, `main start`, `main interactive [--manual]`, `main decisions`, `main status`, `main recover --evidence <text>` | Local operator mailbox recovery and explicit coordinator lifecycle | [Surface mailbox](#surface-mailbox-substrate) |
@@ -186,7 +187,7 @@ The surface mailbox adds five leaf commands to the original 44. Each role uses f
 |---|---|
 | Worker | `report`, `task register-pr <pr>` for an already opened external PR |
 | Sub-driver | `task create`, `task show`, `task list`, `task send`, `task accept`, `task register-pr`, `task update-pr`, `task verify`, `report`, `artifact read` |
-| Main driver | `task create`, `task send`, `task show`, `task list`, `task accept`, `task register-pr`, `task update-pr`, `task verify`, `grant`, `inbox`, `inbox ack`, `artifact read` |
+| Main driver | `task escalate`, `task withdraw`, `task create`, `task send`, `task show`, `task list`, `task accept`, `task register-pr`, `task update-pr`, `task verify`, `grant`, `inbox`, `inbox ack`, `artifact read` |
 
 ## Surface mailbox substrate
 

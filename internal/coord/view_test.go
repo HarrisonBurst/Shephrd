@@ -78,14 +78,35 @@ func TestInboxViewRead(t *testing.T) {
 	if got := snapshot(t, second).Items[0]; !reflect.DeepEqual(got, item) {
 		t.Fatalf("ack: %+v", got)
 	}
-	if err := f.write(func(tx *store.Tx) error { _, err := Send(tx, main, sub, "Yes", question); return err }); err != nil {
+	if err := f.write(func(tx *store.Tx) error {
+		if _, err := tx.Exec("INSERT INTO inbox_activation VALUES (?,?)", main.String(), question); err != nil {
+			return err
+		}
+		_, err := Send(tx, main, sub, "Yes", question)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := mark(main.String()); kind(err) != "stale_revision" {
 		t.Fatalf("stale: %v", err)
 	}
-	if got := snapshot(t, second).Items[0]; got.Open || got.Read || got.Rev == item.Rev {
-		t.Fatalf("reply: %+v", got)
+	item = snapshot(t, second).Items[0]
+	if item.Open || item.Read || !*item.Unread || item.Decision != "answered" {
+		t.Fatalf("reply: %+v", item)
+	}
+	if err := mark(main.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.write(func(tx *store.Tx) error {
+		if err := SetState(tx, "system", sub, "held", "stop"); err != nil {
+			return err
+		}
+		return Close(tx, "system", sub, "cancelled")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot(t, second).Items[0]; !got.Closed || got.Rev != item.Rev || !got.Read || *got.Unread {
+		t.Fatalf("closed: %+v", got)
 	}
 }
 

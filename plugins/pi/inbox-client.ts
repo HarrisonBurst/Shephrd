@@ -55,6 +55,11 @@ function parseSnapshot(line: string): InboxSnapshot {
   for (const item of snapshot.items) {
     if (!Number.isSafeInteger(item?.id) || item.id <= 0 || ids.has(item.id) ||
         typeof item.rev !== "string" || !item.rev.trim() || !kinds.includes(item.kind) ||
+        (item.unread !== undefined && typeof item.unread !== "boolean") ||
+        (item.closed !== undefined && typeof item.closed !== "boolean") ||
+        (item.question !== undefined && (!Number.isSafeInteger(item.question) || item.question <= 0)) ||
+        (item.decision !== undefined && (item.kind !== "decision" || item.event !== "task.question" ||
+          !(item.open ? ["waiting_main", "awaiting_you"] : ["answered"]).includes(item.decision))) ||
         typeof item.pending !== "boolean" || typeof item.open !== "boolean" || !validTimestamp(item.created) ||
         typeof item.event !== "string" || !item.event.trim() || (item.request !== undefined && !Number.isSafeInteger(item.request)) ||
         (item.options !== undefined && (!Array.isArray(item.options) || item.options.some((v: unknown) => typeof v !== "string"))) ||

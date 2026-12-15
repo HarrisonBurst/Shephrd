@@ -5,12 +5,12 @@ import { createInboxUI, registerInboxShortcut, type Notice } from "./inbox-ui.ts
 const result: Notice = {
   id: 42, rev: "r7", task: "t_1", kind: "result", open: false, event: "task.result", request: 3, pending: true,
   created: "2026-12-12T12:00:00Z", milestone: "completion",
-  summary: "SSH investigation complete", detail: "Port 443 verified", read: false,
+  summary: "SSH investigation complete", unread: true, detail: "Port 443 verified", read: false,
 };
 const approval: Notice = {
   id: 43, rev: "a", task: "t_2", kind: "decision", event: "task.question", request: 3, pending: true,
   created: "2026-12-12T12:00:00Z", open: true,
-  summary: "Maintain fork?", options: ["yes", "no"], recommendation: "no", read: false,
+  question: 9, decision: "awaiting_you", unread: false, summary: "Maintain fork?", options: ["yes", "no"], recommendation: "no", read: false,
 };
 const snapshot = (...items: Notice[]) => ({ version: 1 as const, working: 3, items });
 
@@ -88,24 +88,24 @@ test("F6 groups, read-only actions and replacement preserve decisions until reso
   const h = harness();
   const editor = h.focus();
   h.setUnlocked(true);
-  const recent = { ...result, id: 2, read: true, summary: "Earlier" };
+  const recent = { ...result, id: 2, unread: false, read: true, summary: "Earlier" };
   h.replace(snapshot(recent, result, approval));
   h.open();
   h.open();
-  assert.match(h.screen(), /Decisions.*Maintain fork.*Unread.*SSH.*Recent.*Earlier/s);
+  assert.match(h.screen(), /Awaiting you.*Maintain fork.*Unread.*SSH.*Recent.*Earlier/s);
   assert.deepEqual(h.marks, []);
   h.press("confirm");
   assert.match(h.screen(), /Option: yes.*Option: no.*Recommendation: no/s);
   assert.deepEqual(h.marks, [{ id: 43, rev: "a" }]);
   h.replace(snapshot(result, { ...approval, pending: false, read: true }));
   h.press("cancel");
-  assert.match(h.screen(), /Decisions\n> read.*Maintain fork/);
+  assert.match(h.screen(), /Awaiting you\n> read.*Maintain fork/);
   h.press("down");
   assert.match(h.screen(), /> new.*SSH/);
   h.press("r");
   assert.match(h.screen(), /> new.*SSH/);
-  h.replace(snapshot({ ...result, read: true }, { ...approval, read: true, open: false }));
-  assert.doesNotMatch(h.screen(), /Decisions|Unread/);
+  h.replace(snapshot({ ...result, unread: false, read: true }, { ...approval, read: true, open: false }));
+  assert.doesNotMatch(h.screen(), /Awaiting you|Unread/);
   h.press("confirm");
   assert.match(h.screen(), /Port 443/);
   h.press("cancel");
@@ -193,11 +193,25 @@ test("request preferences cross tasks, never hide urgency/approval or leak to ne
     assert.equal(h.line().includes("SSH"), preference === "completion" || preference === "updates");
     assert.match(h.line(), /URGENT.*1 awaiting you/);
     h.open();
-    assert.match(h.screen(), /Decisions.*URGENT.*SSH/s);
+    assert.match(h.screen(), /Awaiting you.*URGENT.*SSH/s);
     h.replace(snapshot({ ...result, id: 55, request: 4 }), false, prefs);
     assert.match(h.line(), /SSH/);
     h.dispose();
   }
+});
+
+test("only escalations count; backlog stays visible without preview or unread", () => {
+  const h = harness();
+  h.setUnlocked(true);
+  h.replace(snapshot(), true);
+  h.replace(snapshot({ ...result, unread: false }, { ...approval, decision: "waiting_main", closed: true, unread: true }));
+  assert.match(h.line(), /0 awaiting you.*1 waiting on main.*0 unread/);
+  h.open();
+  assert.match(h.screen(), /Waiting on main.*closed.*Maintain fork.*Recent.*SSH/s);
+  h.replace(snapshot({ ...result, rev: "older", unread: undefined }));
+  assert.match(h.line(), /\? unread/);
+  assert.match(h.screen(), /Recent.*SSH/s);
+  h.dispose();
 });
 
 test("V1 baseline and disconnect reset", () => {
@@ -209,9 +223,9 @@ test("V1 baseline and disconnect reset", () => {
     pending: true, open: true, created: "2026-12-12T12:00:00Z", event: "task.question", request: 3,
   };
   h.replace({ version: 1, working: 1, items: [item] }, true);
-  assert.match(h.line(), /1 awaiting you.*1 running roots/);
+  assert.match(h.line(), /\? awaiting you.*1 running roots.*\? unread/);
   h.open();
-  assert.match(h.screen(), /Decisions.*Approve/s);
+  assert.match(h.screen(), /Questions.*Approve/s);
   h.reset();
   assert.equal(h.focus(), editor);
   assert.doesNotMatch(h.line(), /Approve|1 awaiting/);

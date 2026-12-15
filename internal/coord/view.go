@@ -99,15 +99,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		case "task.question":
 			item.Kind = "decision"
 			item.Question, item.Closed = seq, closed
-			item.Rev = decisionRev(seq, route, closed && item.Open)
-			item.Decision = "waiting_main"
-			if action == "task.escalated" {
-				item.Decision = "awaiting_you"
-			}
-			if !item.Open {
-				item.Decision = "answered"
-				item.Rev += "-resolved"
-			}
+			item.Decision, item.Rev = decisionFacts(seq, route, action == "task.escalated", !item.Open, closed)
 		case "task.result":
 			item.Kind = "result"
 		case "task.state", "run.liveness":
