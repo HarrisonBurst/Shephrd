@@ -19,15 +19,16 @@ import (
 )
 
 type action struct {
-	Work    string            `json:"work"`
-	Report  []string          `json:"report"`
-	Shephrd []string          `json:"shephrd"`
-	Write   map[string]string `json:"write"`
-	Git     []string          `json:"git"`
-	Sleep   string            `json:"sleep"`
-	Wait    string            `json:"wait"`
-	PiEvent string            `json:"pi_event"`
-	Exit    *int              `json:"exit"`
+	RequireBrief string            `json:"require_brief"`
+	Work         string            `json:"work"`
+	Report       []string          `json:"report"`
+	Shephrd      []string          `json:"shephrd"`
+	Write        map[string]string `json:"write"`
+	Git          []string          `json:"git"`
+	Sleep        string            `json:"sleep"`
+	Wait         string            `json:"wait"`
+	PiEvent      string            `json:"pi_event"`
+	Exit         *int              `json:"exit"`
 }
 
 var (
@@ -107,6 +108,9 @@ func main() {
 	}
 	piShutdown := false
 	for _, a := range actions {
+		if a.RequireBrief != "" && !strings.Contains(brief, a.RequireBrief) {
+			panic("missing brief evidence: " + a.RequireBrief)
+		}
 		switch {
 		case a.Work != "":
 			name := fmt.Sprintf("work-%s-%d-%d.txt", task, index, time.Now().UnixNano())

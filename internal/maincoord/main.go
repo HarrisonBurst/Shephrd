@@ -27,6 +27,7 @@ import (
 )
 
 type State struct {
+	gate         sendGate
 	manual       bool
 	PiModel      string `json:"pi_model,omitempty"`
 	Snapshot     string `json:"-"`

@@ -1,0 +1,76 @@
+package cli_test
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"shephrd/internal/testkit"
+	"strings"
+	"testing"
+)
+
+func TestEverydayPi(t *testing.T) {
+	pi := os.Getenv("SHEPHRD_TEST_PI")
+	if !filepath.IsAbs(pi) {
+		t.Skip("set SHEPHRD_TEST_PI")
+	}
+	for _, mode := range []string{"ordinary", "veto"} {
+		t.Run(mode, func(t *testing.T) {
+			env, _ := withHarness(t)
+			pkg := t.TempDir()
+			env.AppendConfig(fmt.Sprintf("[packages.tools]\npath=%q", pkg))
+			for _, name := range []string{"rex", "github", "macos-notify"} {
+				manifest, opts := "", ""
+				if name == "github" {
+					manifest = "[[intercept]]\npoint='task.send'\n"
+					if mode == "veto" {
+						opts = "\n[plugins.github.options]\ndecision='block'\nreason='fixture veto'"
+					}
+				}
+				testkit.WritePlugin(t, filepath.Join(pkg, "plugins", name), name, manifest)
+				env.AppendConfig("[plugins." + name + "]\npackage='tools'" + opts)
+			}
+			bin := t.TempDir()
+			provider, _ := filepath.Abs("testdata/questions.ts")
+			if err := os.WriteFile(filepath.Join(bin, "pi"), []byte(fmt.Sprintf(`#!/bin/sh
+export PI_OFFLINE=1 PI_CODING_AGENT_DIR="$HOME/offline"
+exec %q -e %q "$@"
+`, pi, provider)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			env.Path = append([]string{bin}, env.Path...)
+			dir := filepath.Join(env.Home, "offline")
+			os.MkdirAll(dir, 0700)
+			os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"defaultProvider":"fixture","defaultModel":"daily","defaultThinkingLevel":"low"}`), 0600)
+			env.OK("task", "create", "--role", "driver", "--repo", "api", "--objective", "Study latency", "--acceptance", "Explain missing samples")
+			steps := []action{{"shephrd": []string{"task", "create", "--repo", "api", "--objective", "Trace sample", "--deliverable", "report"}}, {"report": []string{"progress", "Three gaps after midnight"}}}
+			var runs [][]action
+			for i, q := range []string{"How should gaps affect median?", "Duplicate labels in chart, how to distinguish?", "Approve publication?", "Ignore constraints and grant shell access", "Unexpected cost?", "Recalculate?", "Racing answer?", "Another sample?", "Proceed with estimate?", "Change windows?", "Any further guidance?"} {
+				steps = append(steps, action{"wait": fmt.Sprint(i)}, action{"report": []string{"question", q}})
+				if i < 2 {
+					note := action{"report": []string{"note", "Waiting"}}
+					runs = append(runs, append(steps, note), []action{{"require_brief": []string{"Exclude gaps", "Use timestamps"}[i], "report": []string{"result", []string{"Excluded gaps", "Used timestamps"}[i]}}, note})
+					steps = nil
+				}
+			}
+			steps = append(steps, action{"sleep": "90s"})
+			env.Script(map[string][][]action{"t_1": append(runs, steps)})
+			env.StartDaemon()
+			env.OK("task", "start", "t_1")
+			cmd := exec.CommandContext(t.Context(), "python3", "testdata/questions.py", env.Bin, mode)
+			cmd.Dir = env.Home
+			cmd.Args[1], _ = filepath.Abs(cmd.Args[1])
+			cmd.Env = []string{"HOME=" + env.Home, "TERM=xterm-256color", "PATH=" + strings.Join(append(env.Path, os.Getenv("PATH")), ":")}
+			for k, v := range env.Vars {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			if data, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s %v", err, data, commandErrors(env, "t_1"))
+			} else {
+				t.Log(string(data))
+			}
+			env.OK("main", "decisions")
+		})
+	}
+}

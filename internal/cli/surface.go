@@ -2,6 +2,7 @@ package cli
 
 import (
 	"database/sql"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -114,7 +115,7 @@ func (a *app) reviewCandidates(_ *cobra.Command, _ []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !caller.Operator || caller.String() != "driver:main" || cfg.Home != "" || len(cfg.Plugins) != 0 {
+	if !caller.Operator || caller.String() != "driver:main" || cfg.Home != "" {
 		return nil, denied
 	}
 	db, err := a.store()
@@ -123,7 +124,7 @@ func (a *app) reviewCandidates(_ *cobra.Command, _ []string) (any, error) {
 	}
 	items := []map[string]string{}
 	err = db.Write(a.ctx, func(tx *store.Tx) error {
-		query := `SELECT 't_'||t.id,json_extract(e.data,'$.body'),CASE WHEN e.name='task.partial' AND p.choice='pin' THEN 'partial' ELSE p.choice END,p.reason,p.action,p.recorded FROM pin_reviews p JOIN tasks t ON t.id=p.task JOIN events e ON e.seq=p.event WHERE t.driver=? AND p.choice!='' ORDER BY p.event DESC LIMIT 100`
+		query := `SELECT 't_'||t.id,json_extract(e.data,'$.body'),CASE WHEN e.name='task.partial' AND p.choice='pin' THEN 'partial' ELSE p.choice END,p.reason,p.action,p.recorded FROM pin_reviews p JOIN tasks t ON t.id=p.task JOIN events e ON e.seq=p.event WHERE t.driver=? AND p.choice!='' UNION ALL SELECT 't_'||e.task,json_extract(e.data,'$.body'),q.choice,q.reason,q.action,q.recorded FROM question_reviews q JOIN events e ON e.seq=q.event JOIN tasks t ON t.id=e.task WHERE t.driver='driver:main' AND q.choice!='' ORDER BY 6 DESC LIMIT 100`
 		rows, err := tx.Query(query, caller.String())
 		if err != nil {
 			return err
@@ -175,7 +176,18 @@ func mainMailboxCommand(a *app) *cobra.Command {
 		if *manual && (!a.origin.Local || a.origin.As != "" || a.req.RunToken != "" || a.req.MainToken != "" || a.req.CallToken != "") {
 			return nil, fault.New("operator_only", "manual Pi requires the local operator")
 		}
-		return maincoord.Interactive(a.ctx, db, cfg, a.getenv, a.req.Stdin, a.stream, *manual)
+		gate := func(point string, task int64, action any) error {
+			current, err := config.Load(a.getenv)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(*cfg, current) {
+				return fault.New("config_changed", "restart manual Pi after changing configuration")
+			}
+			a.plugins = nil
+			return a.gate(point, task, action)
+		}
+		return maincoord.Interactive(a.ctx, db, cfg, a.getenv, a.req.Stdin, a.stream, *manual, gate)
 	})
 	status := &cobra.Command{Use: "status", Args: cobra.NoArgs}
 	status.RunE = a.run(func(*cobra.Command, []string) (any, error) {

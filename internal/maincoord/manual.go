@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/google/uuid"
 	"shephrd/internal/config"
@@ -35,11 +34,9 @@ func manualState(tx *store.Tx) (State, error) {
 	return s, nil
 }
 
-func manualInteractive(ctx context.Context, db *store.Store, cfg *config.Config, getenv config.Getenv, id proc.Identity) (any, error) {
+func manualInteractive(ctx context.Context, db *store.Store, cfg *config.Config, getenv config.Getenv, id proc.Identity, gate sendGate) (any, error) {
 	denied := fault.New("interactive_unavailable", "manual Pi requires exclusive local ownership and no registration")
-	if !strings.Contains(cfg.MainPi.Model, "/") {
-		return nil, denied
-	}
+
 	var s State
 	err := db.Write(ctx, func(tx *store.Tx) error {
 		var prior proc.Identity
@@ -76,6 +73,7 @@ func manualInteractive(ctx context.Context, db *store.Store, cfg *config.Config,
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
+	s.gate = gate
 	err = runInteractive(ctx, db, cfg, getenv, s, dir)
 	if cleanup := os.RemoveAll(dir); cleanup != nil {
 		return nil, cleanup
