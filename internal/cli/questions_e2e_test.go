@@ -5,9 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"shephrd/internal/testkit"
 	"strings"
 	"testing"
+
+	"shephrd/internal/testkit"
 )
 
 func TestEverydayPi(t *testing.T) {
@@ -15,17 +16,21 @@ func TestEverydayPi(t *testing.T) {
 	if !filepath.IsAbs(pi) {
 		t.Skip("set SHEPHRD_TEST_PI")
 	}
-	for _, mode := range []string{"ordinary", "veto"} {
+	for _, mode := range []string{"ordinary", "veto", "race"} {
 		t.Run(mode, func(t *testing.T) {
 			env, _ := withHarness(t)
 			pkg := t.TempDir()
 			env.AppendConfig(fmt.Sprintf("[packages.tools]\npath=%q", pkg))
-			for _, name := range []string{"rex", "github", "macos-notify"} {
+			for _, name := range []string{"rex", "github", "macos-notify", "guard"} {
 				manifest, opts := "", ""
-				if name == "github" {
+				if name == "guard" {
+					opts = fmt.Sprintf("\n[plugins.guard.options]\nlog=%q", filepath.Join(env.Home, "gate.log"))
+					if mode == "race" {
+						opts += fmt.Sprintf("\nwait=%q", filepath.Join(env.Home, "resume"))
+					}
 					manifest = "[[intercept]]\npoint='task.send'\n"
 					if mode == "veto" {
-						opts = "\n[plugins.github.options]\ndecision='block'\nreason='fixture veto'"
+						opts += "\ndecision='block'\nreason='fixture veto'"
 					}
 				}
 				testkit.WritePlugin(t, filepath.Join(pkg, "plugins", name), name, manifest)

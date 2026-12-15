@@ -146,31 +146,10 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 	if ctx.Err() != nil {
 		return
 	}
-	if body != "" {
-		err := db.Write(ctx, func(tx *store.Tx) error {
-			now, err := manualState(tx)
-			if err != nil || now.Session != s.Session || child.Probe() != "live" {
-				return context.Canceled
-			}
-			current, err := nextQuestion(tx)
-			if err != nil {
-				return err
-			}
-			if current != q {
-				body = ""
-				reason = "State changed during review"
-			}
-			return nil
-		})
-		if err != nil {
-			return
-		}
-	}
-	if body != "" && s.gate("task.send", t.ID, map[string]any{"caller": mainDriver.String(), "task": t.Ref, "body": body, "reply_to": q.Event}) != nil {
-		body = ""
-		reason = "Send interception refused or unavailable"
-	}
-	db.Write(ctx, func(tx *store.Tx) error {
+	var task *coord.Task
+	var current question
+	var pending bool
+	validate := func(tx *store.Tx) error {
 		now, err := manualState(tx)
 		if err != nil {
 			return err
@@ -178,18 +157,17 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		if now.Session != s.Session || now.PID != os.Getpid() || child.Probe() != "live" {
 			return context.Canceled
 		}
-		current, err := nextQuestion(tx)
+		current, err = nextQuestion(tx)
 		if err != nil {
 			return err
 		}
 		if current.Event != q.Event {
 			return context.Canceled
 		}
-		task, err := coord.GetOwned(tx, mainDriver, t.Ref)
+		task, err = coord.GetOwned(tx, mainDriver, t.Ref)
 		if err != nil {
 			return err
 		}
-		var pending bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM surface_inputs WHERE answered=0)`).Scan(&pending); err != nil {
 			return err
 		}
@@ -198,11 +176,32 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 			body = ""
 			reason = "State changed during review"
 		}
-		choice, action := "superseded", "none"
-		open, err := coord.QuestionPending(tx, task, q.Event, q.rev())
-		if err != nil {
+
+		open, err = coord.QuestionPending(tx, task, q.Event, q.rev())
+		if !open || task.State == "closed" {
+			body = ""
+		}
+		return err
+	}
+	if body != "" {
+		if err := db.Write(ctx, validate); err != nil {
+			return
+		}
+		if _, err := os.Stat(answer); err != nil {
+			return
+		}
+	}
+	if body != "" && s.gate("task.send", t.ID, map[string]any{"caller": mainDriver.String(), "task": t.Ref, "body": body, "reply_to": q.Event}) != nil {
+		body = ""
+		reason = "Send interception refused or unavailable"
+	}
+
+	db.Write(ctx, func(tx *store.Tx) error {
+		if err := validate(tx); err != nil {
 			return err
 		}
+		choice, action := "superseded", "none"
+		var err error
 		if open && task.State != "closed" {
 			if proposal != nil && current == q && !pending {
 				// Claim and foreground invalidation race on the same directory entry.

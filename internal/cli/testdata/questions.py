@@ -43,12 +43,25 @@ signal.alarm(120)
 pid,fd=launch()
 try:
     wait(lambda:b'observer.ts' in screen)
+    def intercepts():
+        log=home/'gate.log'
+        return [json.loads(x)['body']['action'] for x in log.read_text().splitlines() if json.loads(x)['kind']=='intercept'] if log.exists() else []
+    wait(lambda:scalar("select count(*) from events where name='plugins.changed'"))
     fire(0)
+    if mode=='race':
+        wait(intercepts)
+        cli('task','data','set','t_1','--plugin','github','issue=43')
+        (home/'resume').touch()
+        wait(lambda:count('escalated'))
+        assert len(intercepts())==1 and not count('reply')
+        assert not scalar("select count(*) from events where name='plugin.blocked'")
+        sys.exit(0)
     wait(lambda:count('reply')+count('escalated'))
     if mode=='veto':
         assert not count('reply') and scalar("select count(*) from events where name='plugin.blocked'")==1
         sys.exit(0)
     assert count('reply')==1 and 'Exclude gaps' in scalar("select data from events where name='task.reply'")
+    assert intercepts()==[dict(caller='driver:main',task='t_1',reply_to=scalar("select seq from events where name='task.question'"),body=scalar("select json_extract(data,'$.body') from events where name='task.reply'"))]
     assert calls()[-1]['thinking']=='low' and calls()[-1]['model']=='daily'
     wait(lambda:count('result')==1)
     cli('task','send','t_1','Compare windows')
@@ -75,13 +88,16 @@ try:
         n=len(private())
         fire(i)
         wait(lambda:len(private())>n)
+    prior=len(intercepts())
     start(5)
     cli('task','data','set','t_1','--plugin','github','issue=42')
     wait(lambda:count('escalated')==4)
+    assert len(intercepts())==prior
     start(6)
     question=str(scalar("select max(seq) from events where name='task.question'"))
     cli('task','send','t_1','Manual response','--reply-to',question)
     wait(lambda:scalar("select count(*) from question_reviews where choice='superseded'")==1)
+    assert [x['body'] for x in intercepts()[prior:]]==['Manual response']
     for i,text in enumerate(['No estimates anywhere','Change the goal to costs','Stop latency'],7):
         start(i)
         foreground(text)
