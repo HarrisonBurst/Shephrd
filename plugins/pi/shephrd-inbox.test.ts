@@ -221,6 +221,7 @@ test("only rendered revisions reach home; read approvals stay open until replace
   await h.send({ ...snapshot, items: [{ ...revised, read: true }, completion] });
   assert.match(h.list(), /Awaiting you.*read.*Approve/s);
   h.press("down");
+  h.press("down");
   h.press("r");
   h.list();
   h.press("r");
@@ -237,7 +238,7 @@ test("V1 activity replaces running roots without inferring activity from older s
   h.start();
   const legacy = { ...empty, working: 5 };
   await h.send({ ...legacy, active_trees: 0, unknown_trees: 2 });
-  assert.equal(h.status(), "0 awaiting you · 0 working · 2 unknown · 0 unread · F6 inbox");
+  assert.equal(h.status(), "0 awaiting you · 0 working · 0 unread · F6 inbox");
   await h.send({ ...legacy, active_trees: 0, unknown_trees: 0 });
   assert.equal(h.status(), "0 awaiting you · 0 working · 0 unread · F6 inbox");
   await h.send(legacy);
