@@ -68,14 +68,14 @@ func TestInboxViewRead(t *testing.T) {
 	}
 	defer second.Close()
 	item.Read = true
-	if got := snapshot(t, second).Items[0]; got != item {
+	if got := snapshot(t, second).Items[0]; !reflect.DeepEqual(got, item) {
 		t.Fatalf("shared mark: %+v", got)
 	}
 	if err := f.write(func(tx *store.Tx) error { _, err := AckItem(tx, main, item.ID); return err }); err != nil {
 		t.Fatal(err)
 	}
 	item.Pending = false
-	if got := snapshot(t, second).Items[0]; got != item {
+	if got := snapshot(t, second).Items[0]; !reflect.DeepEqual(got, item) {
 		t.Fatalf("ack: %+v", got)
 	}
 	if err := f.write(func(tx *store.Tx) error { _, err := Send(tx, main, sub, "Yes", question); return err }); err != nil {

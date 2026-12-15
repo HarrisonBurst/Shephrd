@@ -160,9 +160,11 @@ func TestInboxViewer(t *testing.T) {
  DROP TABLE main_review;
  DROP TABLE coordination_receipts;
  DROP TABLE inbox_viewers;
+ DROP TABLE inbox_activation;
+
  DROP INDEX events_reply;
  ALTER TABLE inbox_items DROP COLUMN read_rev;
- DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 17`); err != nil {
+ DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 18`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -288,6 +290,9 @@ func TestInboxViewer(t *testing.T) {
 	fixture.TreeCounts = &coord.TreeCounts{}
 	fixture.Items[0].Question = 107
 	fixture.Items[0].Decision = "waiting_main"
+	for i := range fixture.Items {
+		fixture.Items[i].Unread = new(false)
+	}
 	want, err := json.Marshal(fixture)
 	if err != nil || ssh.check(t, "inbox view", "") != string(want)+"\n" {
 		t.Fatalf("fixture mismatch: %s %v", local.check(t, "inbox view", ""), err)

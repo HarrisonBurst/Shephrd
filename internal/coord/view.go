@@ -29,6 +29,7 @@ type Notification struct {
 	Decision string `json:"decision,omitempty"`
 	Closed   bool   `json:"closed,omitempty"`
 	Request  int64  `json:"request,omitempty"`
+	Unread   *bool  `json:"unread,omitempty"`
 }
 
 func InboxView(q Querier, driver string) (InboxSnapshot, error) {
@@ -63,8 +64,12 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		COALESCE(i.state, ''), COALESCE(i.created_at, ''), COALESCE(i.read_rev, ''),
 		COALESCE(t.state='closed',false), COALESCE(route.seq,0), COALESCE(route.name,' '),
  COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
-		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), '')
+		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), ''),
+		COALESCE((CASE WHEN e.name = 'task.question' THEN (
+			SELECT MIN(seq) FROM events WHERE task = i.task AND name = 'task.reply' AND json_extract(data, '$.reply_to') = i.event
+		) ELSE i.event END) > a.after_seq, false)
 	FROM working LEFT JOIN retained ON true LEFT JOIN inbox_items i ON i.id = retained.id
+	LEFT JOIN inbox_activation a ON a.driver = i.driver
 	LEFT JOIN tasks t ON t.id=i.task
  LEFT JOIN events e ON e.seq = i.event`+decisionJoin+`
 	LEFT JOIN events b ON e.name = 'task.state' AND b.seq = e.seq - 1 AND b.task = i.task AND b.name = 'task.blocker'
@@ -80,8 +85,8 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		var task, seq int64
 		var state, readRev, action string
 		var route int64
-		var closed bool
-		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &closed, &route, &action, &item.Open, &item.Event, &item.Request, &item.Summary); err != nil {
+		var closed, afterActivation bool
+		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &closed, &route, &action, &item.Open, &item.Event, &item.Request, &item.Summary, &afterActivation); err != nil {
 			return InboxSnapshot{}, err
 		}
 		if item.ID == 0 {
@@ -94,7 +99,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		case "task.question":
 			item.Kind = "decision"
 			item.Question, item.Closed = seq, closed
-			item.Rev = decisionRev(seq, route, closed)
+			item.Rev = decisionRev(seq, route, closed && item.Open)
 			item.Decision = "waiting_main"
 			if action == "task.escalated" {
 				item.Decision = "awaiting_you"
@@ -114,6 +119,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 			item.Summary = item.Event + ": " + item.Task
 		}
 		item.Read = readRev == item.Rev
+		item.Unread = new(afterActivation && !item.Read && !item.Open && item.Event != "task.progress" && item.Event != "task.note")
 		view.Items = append(view.Items, item)
 	}
 	return view, rows.Err()
