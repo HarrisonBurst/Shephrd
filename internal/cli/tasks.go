@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -15,7 +16,7 @@ import (
 
 func taskCommand(a *app) *cobra.Command {
 	cmd := &cobra.Command{Use: "task", Short: "Create, read and act on delegated tasks"}
-	cmd.AddCommand(taskCreate(a), taskShow(a), taskList(a), taskSend(a), taskCancel(a), taskAdopt(a), taskNote(a), taskData(a))
+	cmd.AddCommand(taskCreate(a), taskShow(a), taskList(a), taskSend(a), taskDecision(a, false), taskDecision(a, true), taskCancel(a), taskAdopt(a), taskNote(a), taskData(a))
 	cmd.AddCommand(runCommands(a)...)
 	cmd.AddCommand(deliveryCommands(a)...)
 	return cmd
@@ -278,13 +279,48 @@ func taskList(a *app) *cobra.Command {
 	return cmd
 }
 
+func taskDecision(a *app, withdraw bool) *cobra.Command {
+	var rev string
+	cmd := &cobra.Command{Use: "escalate <task> <question>", Short: "Flag a question for Harrison (main only)", Args: cobra.ExactArgs(2)}
+	if withdraw {
+		cmd.Use = "withdraw <task> <question> <reason|->"
+		cmd.Short = "Withdraw an escalation without answering (main only)"
+		cmd.Args = cobra.ExactArgs(3)
+	}
+	cmd.Flags().StringVar(&rev, "rev", "", "Required current question revision")
+	cmd.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
+		question, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil || question <= 0 || rev == "" {
+			return nil, fault.New("usage", "provide a question sequence and --rev")
+		}
+		var reason string
+		if withdraw {
+			reason, err = a.text("reason", args[2], coord.MaxMessage)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return a.mutate(func(tx *store.Tx, caller Caller) (any, error) {
+			seq, err := coord.RouteQuestion(tx, caller, args[0], question, rev, withdraw, reason)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"task": args[0], "seq": seq}, nil
+		})
+	})
+	return cmd
+}
+
 func taskSend(a *app) *cobra.Command {
+	var rev string
+
 	var replyTo, revision int64
 	cmd := &cobra.Command{
 		Use:   "send <task> <text|->",
 		Short: "Send a message, or with --reply-to a reply, to a task you own",
 		Args:  cobra.ExactArgs(2),
 	}
+	cmd.Flags().StringVar(&rev, "rev", "", "Current question revision, required after escalation")
 	cmd.Flags().Int64Var(&replyTo, "reply-to", 0, "the question this answers")
 	cmd.Flags().Int64Var(&revision, "if-revision", 0, "refuse unless the task is at this revision")
 	cmd.RunE = a.run(func(_ *cobra.Command, args []string) (any, error) {
@@ -310,7 +346,7 @@ func taskSend(a *app) *cobra.Command {
 			if err := coord.CheckRevision(t, revision); err != nil {
 				return nil, err
 			}
-			seq, err := coord.Send(tx, caller, t, body, replyTo)
+			seq, err := coord.SendAtRevision(tx, caller, t, body, replyTo, rev)
 			if err != nil {
 				return nil, err
 			}

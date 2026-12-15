@@ -205,7 +205,7 @@ func TestInboxViewer(t *testing.T) {
 			tokens.home, tokens.file, tokens.forced = c.home, c.file, c.forced
 			tokens.check(t, "inbox view", "viewer_denied")
 		}
-		for _, cmd := range []string{"inbox", "inbox ack 42", "inbox wait", "inbox mark 42 dismiss --rev r7", "inbox mark 42 read", "inbox view --after 0", "inbox viewer issue ssh", "main reply 42 yes", "task accept t_1", "task send t_1 yes", "grant", "custom-plugin"} {
+		for _, cmd := range []string{"inbox", "inbox ack 42", "inbox wait", "inbox mark 42 dismiss --rev r7", "inbox mark 42 read", "inbox view --after 0", "inbox viewer issue ssh", "main reply 42 yes", "task accept t_1", "task send t_1 yes", "task escalate t_1 7 --rev r7", "task withdraw t_1 7 obsolete --rev r7", "grant", "custom-plugin"} {
 			c.check(t, cmd, "viewer_denied")
 		}
 		c.check(t, "inbox mark 43 read --rev r108", "not_found")
@@ -286,6 +286,8 @@ func TestInboxViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture.TreeCounts = &coord.TreeCounts{}
+	fixture.Items[0].Question = 107
+	fixture.Items[0].Decision = "waiting_main"
 	want, err := json.Marshal(fixture)
 	if err != nil || ssh.check(t, "inbox view", "") != string(want)+"\n" {
 		t.Fatalf("fixture mismatch: %s %v", local.check(t, "inbox view", ""), err)

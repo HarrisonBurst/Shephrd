@@ -455,6 +455,16 @@ func Requests(q Querier, id int64) ([]Request, error) {
 }
 
 func Send(tx *store.Tx, c Caller, t *Task, body string, replyTo int64) (int64, error) {
+	return SendAtRevision(tx, c, t, body, replyTo, "")
+}
+
+func SendAtRevision(tx *store.Tx, c Caller, t *Task, body string, replyTo int64, rev string) (int64, error) {
+	if !Owns(c, t) {
+		return 0, fault.New("not_owner", "not the task owner")
+	}
+	if rev != "" && replyTo == 0 {
+		return 0, fault.New("usage", "--rev requires --reply-to")
+	}
 	if t.State == "closed" {
 		return 0, fault.New("invalid_state", "%s is closed", t.Ref)
 	}
@@ -465,26 +475,14 @@ func Send(tx *store.Tx, c Caller, t *Task, body string, replyTo int64) (int64, e
 	name := "task.message"
 	var request int64
 	if replyTo != 0 {
-		var question string
-		err := tx.QueryRow(`SELECT data FROM events WHERE seq = ? AND task = ? AND name = 'task.question'`, replyTo, t.ID).Scan(&question)
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, fault.New("invalid_reply", "%d is not a question on %s", replyTo, t.Ref).WithNext("task", "show", t.Ref)
-		}
+		var err error
+		request, _, err = checkQuestion(tx, t, replyTo, rev, true)
 		if err != nil {
 			return 0, err
 		}
-		var answered int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM events WHERE task = ? AND name = 'task.reply' AND json_extract(data, '$.reply_to') = ?`, t.ID, replyTo).Scan(&answered); err != nil {
-			return 0, err
+		if strings.TrimSpace(body) == "" {
+			return 0, fault.New("usage", "a reply requires a nonblank answer")
 		}
-		if answered > 0 {
-			return 0, fault.New("invalid_reply", "question %d on %s is already answered", replyTo, t.Ref)
-		}
-		var q struct {
-			Request int64 `json:"request"`
-		}
-		json.Unmarshal([]byte(question), &q)
-		request = q.Request
 		name, data["reply_to"] = "task.reply", replyTo
 		if request != 0 {
 			data["request"] = request

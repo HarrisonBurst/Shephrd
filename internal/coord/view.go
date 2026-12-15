@@ -15,17 +15,20 @@ type InboxSnapshot struct {
 }
 
 type Notification struct {
-	ID      int64  `json:"id"`
-	Rev     string `json:"rev"`
-	Kind    string `json:"kind"`
-	Task    string `json:"task"`
-	Summary string `json:"summary"`
-	Read    bool   `json:"read"`
-	Pending bool   `json:"pending"`
-	Open    bool   `json:"open"`
-	Created string `json:"created"`
-	Event   string `json:"event"`
-	Request int64  `json:"request,omitempty"`
+	ID       int64  `json:"id"`
+	Rev      string `json:"rev"`
+	Kind     string `json:"kind"`
+	Task     string `json:"task"`
+	Summary  string `json:"summary"`
+	Read     bool   `json:"read"`
+	Pending  bool   `json:"pending"`
+	Open     bool   `json:"open"`
+	Created  string `json:"created"`
+	Event    string `json:"event"`
+	Question int64  `json:"question,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+	Request  int64  `json:"request,omitempty"`
 }
 
 func InboxView(q Querier, driver string) (InboxSnapshot, error) {
@@ -43,8 +46,8 @@ func InboxView(q Querier, driver string) (InboxSnapshot, error) {
 
 func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	rows, err := q.Query(`WITH decisions AS (
-		SELECT i.id FROM inbox_items i JOIN events e ON e.seq = i.event JOIN tasks t ON t.id = i.task
-		WHERE i.driver = ?1 AND e.name = 'task.question' AND t.state != 'closed'
+		SELECT i.id FROM inbox_items i JOIN events e ON e.seq = i.event
+		WHERE i.driver = ?1 AND e.name = 'task.question'
 		AND NOT EXISTS (SELECT 1 FROM events r WHERE r.task = i.task AND r.name = 'task.reply'
 			AND json_extract(r.data, '$.reply_to') = e.seq)
 	), recent AS (
@@ -58,10 +61,12 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	)
 	SELECT working.n, COALESCE(i.id, 0), COALESCE(i.task, 0), COALESCE(i.event, 0),
 		COALESCE(i.state, ''), COALESCE(i.created_at, ''), COALESCE(i.read_rev, ''),
-		COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
+		COALESCE(t.state='closed',false), COALESCE(route.seq,0), COALESCE(route.name,' '),
+ COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
 		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), '')
 	FROM working LEFT JOIN retained ON true LEFT JOIN inbox_items i ON i.id = retained.id
-	LEFT JOIN events e ON e.seq = i.event
+	LEFT JOIN tasks t ON t.id=i.task
+ LEFT JOIN events e ON e.seq = i.event`+decisionJoin+`
 	LEFT JOIN events b ON e.name = 'task.state' AND b.seq = e.seq - 1 AND b.task = i.task AND b.name = 'task.blocker'
 	WHERE ?2 IS NULL OR i.id = ?2
 	ORDER BY i.id DESC`, driver, id)
@@ -73,8 +78,10 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	for rows.Next() {
 		var item Notification
 		var task, seq int64
-		var state, readRev string
-		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &item.Open, &item.Event, &item.Request, &item.Summary); err != nil {
+		var state, readRev, action string
+		var route int64
+		var closed bool
+		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &closed, &route, &action, &item.Open, &item.Event, &item.Request, &item.Summary); err != nil {
 			return InboxSnapshot{}, err
 		}
 		if item.ID == 0 {
@@ -86,7 +93,14 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		switch item.Event {
 		case "task.question":
 			item.Kind = "decision"
+			item.Question, item.Closed = seq, closed
+			item.Rev = decisionRev(seq, route, closed)
+			item.Decision = "waiting_main"
+			if action == "task.escalated" {
+				item.Decision = "awaiting_you"
+			}
 			if !item.Open {
+				item.Decision = "answered"
 				item.Rev += "-resolved"
 			}
 		case "task.result":
