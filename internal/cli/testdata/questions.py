@@ -66,12 +66,20 @@ try:
         wait(lambda:count('reply')+count('escalated')==2)
         assert count('escalated')==1 and not scalar("select count(*) from events where task=2 and name='task.reply'")
         sys.exit(0)
-    if mode=='input':
+    if mode in ('input','stop','changed'):
         wait(intercepts)
-        foreground('How about lunch?')
+        prompt={'input':'How about lunch?', 'stop':'Stop latency', 'changed':'Use a different statistic'}[mode]
+        foreground(prompt)
         (home/'resume').touch()
         wait(lambda:count('escalated')+count('reply'))
-        assert len(intercepts())==1 and not count('reply')
+        if mode=='input':
+            assert count('reply')==1 and not count('escalated')
+            wait(lambda:count('result')==1)
+            assert intercepts()[0]['body']==scalar("select json_extract(data,'$.body') from events where name='task.reply'")
+        else:
+            assert not count('reply') and count('escalated')==1
+        assert len(intercepts())==1
+        assert prompt in [x for x in calls() if x.get('privateCall')][-1]['input']
         sys.exit(0)
     if mode=='race':
         wait(intercepts)

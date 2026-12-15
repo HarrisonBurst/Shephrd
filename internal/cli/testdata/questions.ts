@@ -14,7 +14,7 @@ export default function(pi) {
      const data=JSON.parse(ctx.messages.at(-1).content);
      const latest=data.conversation.filter(m=>m.role==='user').at(-1)?.content;
      const constraint=['Stop latency','Change the goal to costs','No estimates anywhere'].includes(latest);
-     text=JSON.stringify(data.question.includes('cost') || constraint ? ['surface',constraint ? latest : 'Need direction'] : ['advice',!data.instruction && input.includes('Three gaps') ? 'Exclude gaps from the median and report the three missing samples' : input.includes('Compare windows') ? 'Use timestamps to distinguish windows' : 'Compare observed samples']);
+     text=JSON.stringify(data.question.includes('cost') || constraint ? ['surface',constraint ? latest : 'Need direction'] : ['advice',latest==='Use a different statistic' ? 'Compare means instead' : !data.instruction && input.includes('Three gaps') ? 'Exclude gaps from the median and report the three missing samples' : input.includes('Compare windows') ? 'Use timestamps to distinguish windows' : 'Compare observed samples']);
    }
    const message={role:'assistant',content:[{type:'text',text}],api:model.api,provider:model.provider,model:model.id,stopReason:'stop',timestamp:Date.now(),usage:{...cost,totalTokens:0,cost:{...cost,total:0}}};
    stream.push({type:'start',partial:message});

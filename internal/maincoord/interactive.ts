@@ -24,7 +24,7 @@ export default function (pi: ExtensionAPI) {
   }
   async function review(ctx: ExtensionContext) {
     if (!active || ctx.hasPendingMessages() || !existsSync(job)) return;
-    if (!busy && !ctx.isIdle()) return;
+    if (!busy && (!ctx.isIdle() || submitted)) return;
     const model = ctx.model;
     const { id, skill, ...data } = JSON.parse(readFileSync(job, "utf8"));
     if (id === last) {
@@ -92,6 +92,9 @@ export default function (pi: ExtensionAPI) {
     cancel();
   });
   pi.on("input", (event, ctx) => {
+    if (dir && active && event.source === "interactive" && !event.streamingBehavior && !event.images?.length) {
+      try { renameSync(answer + ".gating", answer + ".input"); } catch {}
+    }
     cancel();
     const path = ctx.sessionManager.getSessionFile();
     if (!active || !path || event.text.length > 8192 || event.source !== "interactive" || event.streamingBehavior || event.images?.length) return;

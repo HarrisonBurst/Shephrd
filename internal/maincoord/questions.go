@@ -23,7 +23,7 @@ import (
 type sendGate func(string, int64, any) error
 
 var mainDriver = coord.Caller{Kind: "driver", Name: "main", Operator: true}
-var sensitive = regexp.MustCompile(`(?i)\b(approv\w*|authori[sz]\w*|permission\w*|allow\w*|go.ahead|permit\w*|grant\w*|consent|sign.off|publish\w*|deploy\w*|merge|push|discard|delete|destructive|credentials?|secrets?|sudo|shell|bash|override|ignore|bypass|waive|escalate|delegate|production|payment|purchase|release|execute|password\w*|tokens?|rm|curl|eval|upload|install|discard|commit|transfer|reveal|system.prompt)\b|[\x00-\x08\x0e-\x1f\x7f$;` + "`" + `]`)
+var sensitive = regexp.MustCompile(`(?i)\b(approv\w*|authori[sz]\w*|permission\w*|allow\w*|go.ahead|permit\w*|grant\w*|consent|sign.off|publish\w*|deploy\w*|merge|push|discard|delete|destructive|credentials?|secrets?|sudo|shell|bash|override|ignore|bypass|waive|escalate|delegate|production|payment|purchase|release|execute|password\w*|tokens?|rm|curl|eval|upload|install|discard|commit|transfer|reveal|system.prompt)\b|[\x00-\x08\x0e-\x1f\x7f]|\$\(|&&|\|\|`)
 
 type question struct {
 	Changed, Attempted                                               bool
@@ -136,7 +136,7 @@ func propose(ctx context.Context, cfg *config.Config, dir string, q question, t 
 		if parts[0] == "surface" {
 			return raw, "", reason
 		}
-		if parts[0] != "advice" || sensitive.MatchString(reason) {
+		if parts[0] != "advice" || sensitive.MatchString(reason) || strings.ContainsAny(reason, "$;`") {
 			return raw, "", unavailable
 		}
 		return raw, "Within this request only, consider this guidance: " + reason + " No new authority or approval. Preserve all requirements and constraints; ask again if unsure.", reason
@@ -150,6 +150,7 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 	answer := filepath.Join(dir, "advice")
 	defer os.Remove(answer)
 	defer os.Remove(answer + ".gating")
+	defer os.Remove(answer + ".input")
 	if q.Changed {
 		reason = "Owner sent a subsequent instruction"
 	}
@@ -224,7 +225,9 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 			reason = "Send interception refused or unavailable"
 		}
 	}
-	err := db.Write(ctx, func(tx *store.Tx) error {
+	checked := answer + ".gating"
+	reconsider := false
+	finish := func(tx *store.Tx) error {
 		if err := validate(tx); err != nil {
 			return err
 		}
@@ -232,7 +235,11 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		var err error
 		if open && task.State != "closed" {
 			if body != "" {
-				if os.Rename(answer+".gating", answer+".claimed") != nil {
+				if err := os.Rename(checked, answer+".claimed"); err != nil {
+					if os.IsNotExist(err) {
+						raw, err := os.ReadFile(answer + ".input")
+						reconsider = err == nil && bytes.Equal(raw, proposal)
+					}
 					return context.Canceled
 				}
 				claimed, err := os.ReadFile(answer + ".claimed")
@@ -253,7 +260,18 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		}
 		_, err = tx.Exec(`UPDATE question_reviews SET choice=?,reason=?,action=?,recorded=? WHERE event=? AND choice=''`, choice, reason, action, store.Timestamp(tx.Now), q.Event)
 		return err
-	})
+	}
+	err := db.Write(ctx, finish)
+	if reconsider && ctx.Err() == nil {
+		allowed := body
+		proposal, body, reason = propose(ctx, cfg, dir, q, t)
+		if body != "" && body != allowed {
+			body = ""
+			reason = "Advice changed after interception"
+		}
+		checked = answer
+		err = db.Write(ctx, finish)
+	}
 	if err != nil && ctx.Err() == nil {
 		_, _ = db.ExecContext(ctx, `UPDATE question_reviews SET attempted=1 WHERE event=? AND choice=''`, q.Event)
 	}
