@@ -171,7 +171,7 @@ exec "$HOME/shephrd" serve --as viewer:${id}
   }, 100);
   t.after(() => clearInterval(streamTimer));
   const status = () => widget.render(100)[0];
-  assert.match(status(), /1 awaiting/);
+  assert.match(status(), /1 waiting on main/);
   const open = () => extension.shortcuts.get("f6").handler(ctx);
   const unknown = open();
   assert.match(overlay.render(80).join(" "), /approve/);

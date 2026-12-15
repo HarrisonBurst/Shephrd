@@ -11,6 +11,10 @@ func TestQuestionEscalation(t *testing.T) {
 	env.Script(map[string][][]action{"t_1": {{{"report": []string{"question", "Approve release?"}}, {"report": []string{"question", "Which version?"}}, {"report": []string{"note", "Waiting"}}}}})
 	env.OK("task", "start", "t_1")
 	env.WaitState("t_1", "waiting")
+	env.OK("inbox", "ack", "1")
+	if item := env.OK("inbox", "--all")["items"].([]any)[0].(map[string]any); item["decision"] != "waiting_main" || item["question"] == nil || item["rev"] == nil {
+		t.Fatalf("owner recovery: %v", item)
+	}
 	env.OK("inbox", "viewer", "issue", "local", env.Home+"/viewer")
 	decision := func(summary, state string) (string, string) {
 		t.Helper()

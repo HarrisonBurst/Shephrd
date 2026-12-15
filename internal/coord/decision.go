@@ -15,6 +15,17 @@ const decisionJoin = ` LEFT JOIN events route ON route.seq = (
  AND d.caller = 'driver:main' AND d.name IN ('task.escalated','task.withdrawn')
  AND json_extract(d.data,'$.question') = e.seq ORDER BY d.seq DESC LIMIT 1) `
 
+func decisionFacts(question, route int64, escalated, answered, closed bool) (string, string) {
+	rev := decisionRev(question, route, closed && !answered)
+	if answered {
+		return "answered", rev + "-resolved"
+	}
+	if escalated {
+		return "awaiting_you", rev
+	}
+	return "waiting_main", rev
+}
+
 func decisionRev(question, route int64, closed bool) string {
 	rev := "r" + strconv.FormatInt(question, 10)
 	if route != 0 {
@@ -43,7 +54,7 @@ func checkQuestion(tx *store.Tx, t *Task, question int64, rev string, reply bool
 		return 0, false, fault.New("invalid_reply", "question %d on %s is already answered", question, t.Ref)
 	}
 	if (!reply || route != 0 || rev != "") && rev != decisionRev(question, route, t.State == "closed") {
-		return 0, false, fault.New("stale_revision", "question %d requires its current --rev", question).WithNext("inbox", "view")
+		return 0, false, fault.New("stale_revision", "question %d requires its current --rev", question).WithNext("inbox", "--all")
 	}
 	return request, escalated, nil
 }

@@ -8,6 +8,10 @@ export type Notice = {
   kind: "decision" | "result" | "update" | "blocker";
   summary: string;
   read: boolean;
+  unread?: boolean;
+  question?: number;
+  decision?: "waiting_main" | "awaiting_you" | "answered";
+  closed?: boolean;
   detail?: string;
   open: boolean;
   pending: boolean;
@@ -30,10 +34,22 @@ export type Helpers = Pick<typeof Tui, "truncateToWidth" | "wrapTextWithAnsi" | 
 
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 const same = (a: ReadIntent | undefined, b: Notice) => a?.id === b.id && a.rev === b.rev;
-const group = (item: Notice) => item.open ? "Decisions" : item.read ? "Recent" : "Unread";
+function total(n: number, incomplete: boolean) {
+  if (!incomplete) return String(n);
+  return n ? n + "+" : "?";
+}
+
+function group(item: Notice) {
+  if (!item.open) return item.unread === true ? "Unread" : "Recent";
+  if (item.decision === "awaiting_you") return "Awaiting you";
+  if (item.decision === "waiting_main") return "Waiting on main";
+  return "Questions (routing unknown)";
+}
+
+const context = (item: Notice) => (item.closed ? "closed · " : "") + (item.decision === "answered" ? "answered · " : "");
 
 function eligible(item: Notice, preference?: Preference) {
-  if (item.read || item.open) return false;
+  if (item.unread !== true || item.open) return false;
   if (preference === "completion") return item.milestone === "completion";
   if (preference && preference !== "updates") return false;
   return item.milestone === "requested" || item.milestone === "completion";
@@ -63,18 +79,23 @@ export function createInboxUI(
 
   function status() {
     if (!snapshot) return "";
-    const decisions = items.filter(item => item.open);
+    const decisions = items.filter(item => group(item) === "Awaiting you");
+    const waiting = items.filter(item => group(item) === "Waiting on main").length;
+    const unknown = items.some(item => item.open && !item.decision);
     const oldest = decisions.reduce((max, item) => Math.max(max, age(item)), 0);
-    const urgent = items.some(item => item.urgent && (!item.read || item.open));
-    const attention = `${urgent ? "URGENT · " : ""}${decisions.length} awaiting you${decisions.length ? ` · oldest ${oldest}m` : ""}`;
+    const urgent = items.some(item => item.urgent && (item.unread === true || item.open));
+    const attention = `${urgent ? "URGENT · " : ""}${total(decisions.length, unknown)} awaiting you`
+      + (decisions.length ? ` · oldest ${oldest}m` : "")
+      + (waiting ? ` · ${waiting} waiting on main` : "");
     if (unlocked && previews.length) {
-      return `${urgent || decisions.length ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
+      return `${urgent || decisions.length || waiting || unknown ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
     }
     const unread = items.filter(item => group(item) === "Unread").length;
+    const count = total(unread, items.some(item => item.unread === undefined));
     const trees = snapshot.active_trees === undefined
       ? `${snapshot.working} running roots`
       : `${snapshot.active_trees} working${snapshot.unknown_trees ? ` · ${snapshot.unknown_trees} unknown` : ""}`;
-    return `${attention} · ${trees} · ${unread} unread · F6 inbox`;
+    return `${attention} · ${trees} · ${count} unread · F6 inbox`;
   }
 
   ctx.ui.setWidget("shephrd-inbox", tui => {
@@ -108,7 +129,7 @@ export function createInboxUI(
     }
     snapshot = next;
 
-    items = ["Decisions", "Unread", "Recent"].flatMap(name => next.items.filter(item => group(item) === name));
+    items = ["Awaiting you", "Waiting on main", "Questions (routing unknown)", "Unread", "Recent"].flatMap(name => next.items.filter(item => group(item) === name));
     redraw();
   }
 
@@ -140,7 +161,7 @@ export function createInboxUI(
           displayed = current;
           const lines: string[] = [];
           if (detail && current) {
-            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${plain(current.task)} · ${age(current)}m`);
+            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${context(current)}${plain(current.task)} · ${age(current)}m`);
             const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
               current.recommendation && `Recommendation: ${current.recommendation}`];
             for (const field of body) {
@@ -152,8 +173,8 @@ export function createInboxUI(
             if (!current) lines.push("Inbox empty");
             for (const [i, item] of items.entries()) {
               if (!i || group(items[i - 1]) !== group(item)) lines.push(group(item));
-              const prefix = `${item === current ? ">" : " "} ${item.read ? "read" : "new"} ${item.urgent ? "URGENT " : ""}`;
-              lines.push(`${prefix}${age(item)}m ${plain(item.task)} ${plain(item.summary)}`);
+              const prefix = `${item === current ? ">" : " "} ${item.read ? "read" : item.unread === true ? "new" : "    "} ${item.urgent ? "URGENT " : ""}`;
+              lines.push(`${prefix}${age(item)}m ${context(item)}${plain(item.task)} ${plain(item.summary)}`);
               if (item === current) offset = Math.max(0, lines.length - height);
             }
           }
