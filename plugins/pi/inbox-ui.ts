@@ -80,21 +80,19 @@ export function createInboxUI(
   function status() {
     if (!snapshot) return "";
     const decisions = items.filter(item => group(item) === "Awaiting you");
-    const waiting = items.filter(item => group(item) === "Waiting on main").length;
     const unknown = items.some(item => item.open && !item.decision);
     const oldest = decisions.reduce((max, item) => Math.max(max, age(item)), 0);
     const urgent = items.some(item => item.urgent && (item.unread === true || item.open));
     const attention = `${urgent ? "URGENT · " : ""}${total(decisions.length, unknown)} awaiting you`
-      + (decisions.length ? ` · oldest ${oldest}m` : "")
-      + (waiting ? ` · ${waiting} waiting on main` : "");
+      + (decisions.length ? ` · oldest ${oldest}m` : "");
     if (unlocked && previews.length) {
-      return `${urgent || decisions.length || waiting || unknown ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
+      return `${urgent || decisions.length || unknown ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
     }
     const unread = items.filter(item => group(item) === "Unread").length;
     const count = total(unread, items.some(item => item.unread === undefined));
     const trees = snapshot.active_trees === undefined
       ? `${snapshot.working} running roots`
-      : `${snapshot.active_trees} working${snapshot.unknown_trees ? ` · ${snapshot.unknown_trees} unknown` : ""}`;
+      : `${snapshot.active_trees} working`;
     return `${attention} · ${trees} · ${count} unread · F6 inbox`;
   }
 
@@ -129,16 +127,20 @@ export function createInboxUI(
     }
     snapshot = next;
 
-    items = ["Awaiting you", "Waiting on main", "Questions (routing unknown)", "Unread", "Recent"].flatMap(name => next.items.filter(item => group(item) === name));
+    items = [...next.items];
     redraw();
   }
 
   async function open() {
     if (unlocked === false || disposed || !snapshot || close) return;
     await ctx.ui.custom<void>((tui, _theme, keys, done) => {
-      let selected: Notice | undefined;
-      let displayed: Notice | undefined;
-      let detail = false;
+      const collapsed = new Set(["Waiting on main", "Recent"]);
+      type Row = Notice | string;
+      let rows: Row[] = [];
+      let selected: Row | undefined;
+      let displayed: Row | undefined;
+      let renderedItems: Notice[] | undefined;
+      let detail: Notice | undefined;
       let offset = 0;
       let lastLine = 0;
       const finish = () => {
@@ -151,16 +153,9 @@ export function createInboxUI(
         render(width) {
           if (unlocked === false || close !== finish) return [];
           const height = Math.max(1, tui.terminal.rows - 4);
-          const index = items.findIndex(item => item.id === selected?.id);
-          const current = items[index] ?? items[0];
-          if (!current || !same(selected, current)) {
-            detail = false;
-            offset = 0;
-          }
-          selected = current;
-          displayed = current;
+          const current = detail && items.find(item => same(detail, item));
           const lines: string[] = [];
-          if (detail && current) {
+          if (current) {
             lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${context(current)}${plain(current.task)} · ${age(current)}m`);
             const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
               current.recommendation && `Recommendation: ${current.recommendation}`];
@@ -170,36 +165,68 @@ export function createInboxUI(
             lastLine = Math.max(0, lines.length - height);
             offset = Math.min(offset, lastLine);
           } else {
-            if (!current) lines.push("Inbox empty");
-            for (const [i, item] of items.entries()) {
-              if (!i || group(items[i - 1]) !== group(item)) lines.push(group(item));
-              const prefix = `${item === current ? ">" : " "} ${item.read ? "read" : item.unread === true ? "new" : "    "} ${item.urgent ? "URGENT " : ""}`;
-              lines.push(`${prefix}${age(item)}m ${context(item)}${plain(item.task)} ${plain(item.summary)}`);
-              if (item === current) offset = Math.max(0, lines.length - height);
+            detail = undefined;
+            rows = [];
+            let first: Notice | undefined;
+            for (const name of ["Awaiting you", "Unread", "Waiting on main", "Recent", "Questions (routing unknown)"]) {
+              const members = items.filter(item => group(item) === name);
+              if (!members.length) continue;
+              rows.push(name);
+              const hidden = collapsed.has(name);
+              lines.push(`[${hidden ? "+" : "-"}] ${name} (${members.length})`);
+              if (hidden) continue;
+              if (name === "Awaiting you" || name === "Unread") first ??= members[0];
+              for (const item of members) {
+                rows.push(item);
+                const prefix = `${item.read ? "read" : item.unread === true ? "new" : "    "} ${item.urgent ? "URGENT " : ""}`;
+                lines.push(`${prefix}${age(item)}m ${context(item)}${plain(item.task)} ${plain(item.summary)}`);
+              }
+            }
+            const previous = selected;
+            selected = rows.find(row => typeof previous === "string" ? row === previous :
+              typeof row !== "string" && row.id === previous?.id) ?? first ?? rows[0];
+            displayed = selected;
+            renderedItems = items;
+            if (!selected) {
+              offset = 0;
+              lines.push("Inbox empty");
+            } else {
+              const index = rows.indexOf(selected);
+              offset = Math.max(0, index + 1 - height);
+              for (let i = offset; i < lines.length; i++) lines[i] = (i === index ? "> " : "  ") + lines[i];
             }
           }
-          const hint = detail ? "↑↓ scroll · Esc back" : "↑↓ move · Enter details · r read · Esc close";
+          const hint = detail ? "↑↓ scroll · Esc back" : "↑↓ move · Enter toggle/details · r read · Esc close";
           return [...lines.slice(offset, offset + height), hint].map(line => truncateToWidth(line, width));
         },
         handleInput(data) {
           if (close !== finish || unlocked === false) return;
           if (keys.matches(data, "tui.select.cancel")) {
             if (!detail) return finish();
-            detail = false;
+            detail = undefined;
           } else {
-            const index = items.findIndex(item => same(selected, item));
-            if (index < 0) return;
-            const item = items[index];
             const step = keys.matches(data, "tui.select.down") ? 1 : keys.matches(data, "tui.select.up") ? -1 : 0;
-            if (step) {
-              if (detail) offset = Math.min(lastLine, Math.max(0, offset + step));
-              else selected = items[index + step] ?? item;
-            } else if (!detail) {
-              const enter = keys.matches(data, "tui.select.confirm");
-              if (!same(displayed, item) || (!enter && !matchesKey(data, "r"))) return;
-              detail = enter;
-              offset = 0;
-              if (!item.read) mark({ id: item.id, rev: item.rev });
+            if (detail) {
+              if (step) offset = Math.min(lastLine, Math.max(0, offset + step));
+            } else if (selected && renderedItems === items) {
+              if (step) {
+                selected = rows[rows.indexOf(selected) + step] ?? selected;
+                displayed = undefined;
+              } else if (selected === displayed) {
+                const enter = keys.matches(data, "tui.select.confirm");
+                if (typeof selected === "string") {
+                  if (!enter) return;
+                  if (!collapsed.delete(selected)) collapsed.add(selected);
+                  renderedItems = undefined;
+                } else if (enter || matchesKey(data, "r")) {
+                  if (enter) {
+                    detail = selected;
+                    displayed = undefined;
+                    offset = 0;
+                  }
+                  if (!selected.read) mark({ id: selected.id, rev: selected.rev });
+                }
+              }
             }
           }
           tui.requestRender();
