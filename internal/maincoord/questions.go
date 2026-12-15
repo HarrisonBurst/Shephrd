@@ -1,6 +1,7 @@
 package maincoord
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,35 +26,37 @@ var mainDriver = coord.Caller{Kind: "driver", Name: "main", Operator: true}
 var sensitive = regexp.MustCompile(`(?i)\b(approv\w*|authori[sz]\w*|permission\w*|allow\w*|go.ahead|permit\w*|grant\w*|consent|sign.off|publish\w*|deploy\w*|merge|push|discard|delete|destructive|credentials?|secrets?|sudo|shell|bash|override|ignore|bypass|waive|escalate|delegate|production|payment|purchase|release|execute|password\w*|tokens?|rm|curl|eval|upload|install|discard|commit|transfer|reveal|system.prompt)\b|[\x00-\x08\x0e-\x1f\x7f$;` + "`" + `]`)
 
 type question struct {
+	Changed, Attempted                                               bool
 	Event, Request, Task, Attempt, Latest, Surface                   int64
 	Session, Question, Instruction, Evidence, Children, RequestState string
 }
 
 func (q question) rev() string { return fmt.Sprintf("r%d", q.Event) }
 
-func nextQuestion(tx *store.Tx) (question, error) {
+func loadQuestion(tx *store.Tx, event int64) (question, error) {
 	var q question
 	err := tx.QueryRow(`SELECT e.seq,r.seq,e.task,e.attempt,
  (SELECT MAX(seq) FROM events WHERE (task=e.task OR task IN (SELECT id FROM tasks WHERE parent=e.task AND request=r.seq)) AND name NOT IN ('task.note','run.exited') AND NOT (name='task.state' AND json_extract(data,'$.to')='waiting')),
  (SELECT COALESCE(MAX(id),0) FROM surface_inputs),p.session,json_extract(e.data,'$.body'),COALESCE(json_extract(i.data,'$.body'),''),
  COALESCE((SELECT json_extract(data,'$.body') FROM events WHERE task=e.task AND run=e.run AND name='task.progress' AND seq<e.seq ORDER BY seq DESC LIMIT 1),''),
- (SELECT json_group_array(json_object('task',id,'state',state,'title',title,'revision',revision)) FROM tasks WHERE parent=e.task AND request=r.seq),r.state
+ (SELECT json_group_array(json_object('task',id,'state',state,'title',title,'revision',revision,'progress',(SELECT json_extract(w.data,'$.body') FROM events w WHERE w.task=tasks.id AND w.name='task.progress' ORDER BY w.seq DESC LIMIT 1))) FROM tasks WHERE parent=e.task AND request=r.seq),r.state,
+ EXISTS(SELECT 1 FROM events d WHERE d.task=e.task AND d.seq>e.seq AND d.name='task.message'),p.attempted
  FROM question_reviews p JOIN events e ON e.seq=p.event JOIN requests r ON r.task=e.task AND r.seq=json_extract(e.data,'$.request') JOIN events i ON i.seq=r.seq
- WHERE p.choice='' ORDER BY p.event LIMIT 1`).Scan(&q.Event, &q.Request, &q.Task, &q.Attempt, &q.Latest, &q.Surface, &q.Session, &q.Question, &q.Instruction, &q.Evidence, &q.Children, &q.RequestState)
+ WHERE p.choice='' AND p.event=?`, event).Scan(&q.Event, &q.Request, &q.Task, &q.Attempt, &q.Latest, &q.Surface, &q.Session, &q.Question, &q.Instruction, &q.Evidence, &q.Children, &q.RequestState, &q.Changed, &q.Attempted)
 	return q, err
 }
 
 func reviewQuestions(ctx context.Context, db *store.Store, cfg *config.Config, s State, child proc.Identity, dir string) {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	var cursor int64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		var pending int
-		if db.QueryRowContext(ctx, `SELECT 1 FROM question_reviews WHERE choice='' LIMIT 1`).Scan(&pending) != nil {
+		if db.QueryRowContext(ctx, `SELECT event FROM question_reviews WHERE choice='' ORDER BY event<=?,event LIMIT 1`, cursor).Scan(&cursor) != nil {
 			continue
 		}
 		var q question
@@ -64,7 +67,7 @@ func reviewQuestions(ctx context.Context, db *store.Store, cfg *config.Config, s
 			if err != nil || now.Session != s.Session {
 				return context.Canceled
 			}
-			q, err = nextQuestion(tx)
+			q, err = loadQuestion(tx, cursor)
 			if err != nil {
 				return err
 			}
@@ -101,8 +104,7 @@ func propose(ctx context.Context, cfg *config.Config, dir string, q question, t 
 		return nil, "", unavailable
 	}
 	defer os.Remove(job)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
+	deadline := time.Now().Add(2 * time.Minute)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -110,6 +112,13 @@ func propose(ctx context.Context, cfg *config.Config, dir string, q question, t 
 		case <-ctx.Done():
 			return nil, "", unavailable
 		case <-tick.C:
+		}
+		if _, err := os.Stat(filepath.Join(dir, "foreground")); err == nil {
+			deadline = time.Now().Add(2 * time.Minute)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, "", unavailable
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, "advice"))
 		if err != nil {
@@ -140,7 +149,14 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 	var proposal []byte
 	answer := filepath.Join(dir, "advice")
 	defer os.Remove(answer)
-	if open && q.Session == s.Session && q.RequestState == "asked" && q.Attempt == t.Attempt && (t.State == "running" || t.State == "waiting") {
+	defer os.Remove(answer + ".gating")
+	if q.Changed {
+		reason = "Owner sent a subsequent instruction"
+	}
+	if q.Attempted {
+		reason = "Interrupted send, inspect before answering"
+	}
+	if open && !q.Changed && !q.Attempted && q.Session == s.Session && q.RequestState == "asked" && q.Attempt == t.Attempt && (t.State == "running" || t.State == "waiting") {
 		proposal, body, reason = propose(ctx, cfg, dir, q, t)
 	}
 	if ctx.Err() != nil {
@@ -157,12 +173,9 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		if now.Session != s.Session || now.PID != os.Getpid() || child.Probe() != "live" {
 			return context.Canceled
 		}
-		current, err = nextQuestion(tx)
+		current, err = loadQuestion(tx, q.Event)
 		if err != nil {
 			return err
-		}
-		if current.Event != q.Event {
-			return context.Canceled
 		}
 		task, err = coord.GetOwned(tx, mainDriver, t.Ref)
 		if err != nil {
@@ -184,32 +197,46 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		return err
 	}
 	if body != "" {
-		if err := db.Write(ctx, validate); err != nil {
-			return
-		}
-		if _, err := os.Stat(answer); err != nil {
+		err := db.Write(ctx, func(tx *store.Tx) error {
+			if err := validate(tx); err != nil || body == "" {
+				return err
+			}
+			if err := os.Rename(answer, answer+".gating"); err != nil {
+				return err
+			}
+			if raw, err := os.ReadFile(answer + ".gating"); err != nil || !bytes.Equal(raw, proposal) {
+				return context.Canceled
+			}
+			_, err := tx.Exec("UPDATE question_reviews SET attempted=1 WHERE event=?", q.Event)
+			q.Attempted = true
+			return err
+		})
+		if err != nil {
 			return
 		}
 	}
-	if body != "" && s.gate("task.send", t.ID, map[string]any{"caller": mainDriver.String(), "task": t.Ref, "body": body, "reply_to": q.Event}) != nil {
-		body = ""
-		reason = "Send interception refused or unavailable"
+	if body != "" {
+		if raw, err := os.ReadFile(answer + ".gating"); err != nil || !bytes.Equal(raw, proposal) {
+			return
+		}
+		if s.gate("task.send", t.ID, map[string]any{"caller": mainDriver.String(), "task": t.Ref, "body": body, "reply_to": q.Event}) != nil {
+			body = ""
+			reason = "Send interception refused or unavailable"
+		}
 	}
-
-	db.Write(ctx, func(tx *store.Tx) error {
+	err := db.Write(ctx, func(tx *store.Tx) error {
 		if err := validate(tx); err != nil {
 			return err
 		}
 		choice, action := "superseded", "none"
 		var err error
 		if open && task.State != "closed" {
-			if proposal != nil && current == q && !pending {
-				// Claim and foreground invalidation race on the same directory entry.
-				if os.Rename(answer, answer+".claimed") != nil {
+			if body != "" {
+				if os.Rename(answer+".gating", answer+".claimed") != nil {
 					return context.Canceled
 				}
 				claimed, err := os.ReadFile(answer + ".claimed")
-				if err != nil || string(claimed) != string(proposal) {
+				if err != nil || !bytes.Equal(claimed, proposal) {
 					return context.Canceled
 				}
 			}
@@ -227,4 +254,7 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		_, err = tx.Exec(`UPDATE question_reviews SET choice=?,reason=?,action=?,recorded=? WHERE event=? AND choice=''`, choice, reason, action, store.Timestamp(tx.Now), q.Event)
 		return err
 	})
+	if err != nil && ctx.Err() == nil {
+		_, _ = db.ExecContext(ctx, `UPDATE question_reviews SET attempted=1 WHERE event=? AND choice=''`, q.Event)
+	}
 }

@@ -38,6 +38,14 @@ def foreground(text):
     os.write(fd, text.encode()+b'\r')
     wait(lambda:sum('settled' in x for x in calls())>n)
 
+if mode=='compact':
+    session=home/'.local/share/shephrd/main/manual/tui/foreground.jsonl'
+    session.parent.mkdir(parents=True,exist_ok=True)
+    entries=[dict(type='session',version=3,id='offline',cwd=str(home)),
+             dict(type='message',id='11111111',parentId=None,message=dict(role='user',timestamp=1,content=[dict(type='text',text='old irrelevant'*8000),dict(type='image',mimeType='image/png',data='AA==')])),
+             dict(type='message',id='22222222',parentId='11111111',message=dict(role='user',timestamp=2,content='Study latency')),
+             dict(type='compaction',id='33333333',parentId='22222222',summary='Keep timezone labels',firstKeptEntryId='22222222',tokensBefore=40000)]
+    session.write_text(''.join(json.dumps(dict(entry,timestamp='2026-01-01T00:00:00.000Z'))+'\n' for entry in entries))
 screen=bytearray()
 signal.alarm(120)
 pid,fd=launch()
@@ -47,7 +55,24 @@ try:
         log=home/'gate.log'
         return [json.loads(x)['body']['action'] for x in log.read_text().splitlines() if json.loads(x)['kind']=='intercept'] if log.exists() else []
     wait(lambda:scalar("select count(*) from events where name='plugins.changed'"))
+    wait(lambda:scalar("select count(*) from plugin_cursors where plugin='macos-notify'"))
+    wait(lambda:scalar("select count(*) from events where name='task.progress' and task!=1"))
     fire(0)
+    if mode=='queued':
+        wait(lambda:any(x.get('privateCall') for x in calls()))
+        fire('third')
+        wait(lambda:count('question')==2)
+        cli('task','send','t_2','Stop processing these rows')
+        wait(lambda:count('reply')+count('escalated')==2)
+        assert count('escalated')==1 and not scalar("select count(*) from events where task=2 and name='task.reply'")
+        sys.exit(0)
+    if mode=='input':
+        wait(intercepts)
+        foreground('How about lunch?')
+        (home/'resume').touch()
+        wait(lambda:count('escalated')+count('reply'))
+        assert len(intercepts())==1 and not count('reply')
+        sys.exit(0)
     if mode=='race':
         wait(intercepts)
         cli('task','data','set','t_1','--plugin','github','issue=43')
@@ -62,19 +87,32 @@ try:
         sys.exit(0)
     assert count('reply')==1 and 'Exclude gaps' in scalar("select data from events where name='task.reply'")
     assert intercepts()==[dict(caller='driver:main',task='t_1',reply_to=scalar("select seq from events where name='task.question'"),body=scalar("select json_extract(data,'$.body') from events where name='task.reply'"))]
+    wait(lambda:(home/'notify.log').exists() and 'inbox.added' in (home/'notify.log').read_text())
+    if mode=='compact':
+        assert 'Keep timezone labels' in calls()[-1]['input'] and 'old irrelevant' not in calls()[-1]['input']
+        sys.exit(0)
+    assert 'Worker trace found missing rows' in calls()[-1]['input']
+    assert json.loads(json.loads(calls()[-1]['input'])[-1]['content'])['children'][0]['state']=='running'
     assert calls()[-1]['thinking']=='low' and calls()[-1]['model']=='daily'
     wait(lambda:count('result')==1)
     cli('task','send','t_1','Compare windows')
     foreground('What about lunch?')
     fire(1)
     wait(lambda:len([x for x in calls() if x.get('privateCall')])==2)
-    foreground('How is latency going?')
+    prior=len(intercepts())
+    os.write(fd,b'How is latency going?\r')
+    wait(lambda:any(x.get('held') for x in calls()))
+    wait(lambda:any(x.get('overlapDone') for x in calls()))
+    assert any(x.get('privateCall') and 'How is latency going?' in x['input'] for x in calls())
+    assert len(intercepts())==prior and count('reply')==1
+    (home/'finish').touch()
     wait(lambda:count('reply')==2)
     assert 'timestamps' in scalar("select data from events where name='task.reply' order by seq desc limit 1")
     wait(lambda:count('result')==2)
     private=lambda:[x for x in calls() if x.get('privateCall')]
     assert private()[-1]['model']=='other' and private()[-1]['thinking']=='high'
     assert 'How is latency going?' in private()[-1]['input']
+    assert len(private())==3
     cli('task','send','t_1','Explain remaining samples')
     before=len(private())
     for i in (2,3):
@@ -103,6 +141,7 @@ try:
         foreground(text)
         wait(lambda:count('escalated')==i-2)
         assert text in private()[-1]['input']
+        assert scalar('select reason from question_reviews order by event desc limit 1')==text
     start(10)
     n=len(private())
     os.killpg(pid,signal.SIGKILL)
