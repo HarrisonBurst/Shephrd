@@ -69,6 +69,7 @@ export function createInboxUI(
   ctx: Pick<ExtensionContext, "mode" | "ui">,
   { truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
   mark: (intent: ReadIntent) => void,
+  addToChat?: (item: Notice) => string | undefined,
 ) {
   if (ctx.mode !== "tui") return;
   let snapshot: Snapshot | undefined;
@@ -153,6 +154,8 @@ export function createInboxUI(
       let detail: Notice | undefined;
       let offset = 0;
       let lastLine = 0;
+      let warning: string | undefined;
+      const canAdd = (row: Row | undefined) => addToChat && row && typeof row !== "string" && !row.read && group(row) === "Unread";
       const finish = () => {
         close = undefined;
         done();
@@ -206,11 +209,13 @@ export function createInboxUI(
               for (let i = offset; i < lines.length; i++) lines[i] = (i === index ? "> " : "  ") + lines[i];
             }
           }
-          const hint = detail ? "↑↓ scroll · Esc back" : "↑↓ move · Enter toggle/details · r read · Esc close";
-          return [...lines.slice(offset, offset + height), hint].map(line => truncateToWidth(line, width));
+          const hint = detail ? "↑↓ scroll · Esc back" : (canAdd(selected) ? "c add to chat · " : "")
+            + "↑↓ move · Enter toggle/details · r read · Esc close";
+          return [...lines.slice(offset, offset + height), warning ?? hint].map(line => truncateToWidth(line, width));
         },
         handleInput(data) {
           if (close !== finish || unlocked === false) return;
+          warning = undefined;
           if (keys.matches(data, "tui.select.cancel")) {
             if (!detail) return finish();
             detail = undefined;
@@ -228,6 +233,14 @@ export function createInboxUI(
                   if (!enter) return;
                   if (!collapsed.delete(selected)) collapsed.add(selected);
                   renderedItems = undefined;
+                } else if (!enter && matchesKey(data, "c") && addToChat && canAdd(selected)) {
+                  warning = addToChat(selected);
+                  if (!warning) {
+                    mark({ id: selected.id, rev: selected.rev });
+                    finish();
+                    ctx.ui.notify("Inbox update added to chat. Send your follow-up when ready.");
+                    return;
+                  }
                 } else if (enter || matchesKey(data, "r")) {
                   if (enter) {
                     detail = selected;

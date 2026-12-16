@@ -106,6 +106,8 @@ Configure a [scoped viewer](systems/commands.md#identity-and-authorization) sepa
 
 Offline tests with installed Pi exercise the extension loader and TUI, not live model behavior, personal extension combinations, real screen locking or cross-machine synchronization. Rollout requires separate approval and a rollback plan.
 
+To discuss one update, press F6, highlight it under Unread and press `c` **before** opening details. This adds the update to Pi session history as quoted context and marks that revision read, not acknowledged. Your draft stays in place. Send your own follow-up when ready. If busy, retry when Pi and its queue are idle. Enter still just opens details and marks read.
+
 For cutover, quit the previous Pi process and stop any separate inbox wait first. Replace the entry and main skill together, never stack extensions. Legacy markers do not opt in. Use `/shephrd-inbox on` to enable the status line and F6 without a model turn. Use `/shephrd-inbox off` to return to manual handling on this branch, including after reload. Only explicit `on` restores viewing. Turning viewing off does not stop private review. To roll back versions, quit Pi first and restore only the prior entry and matching skill. Old marked sessions can resume automatic turns under that version. Check pending items before handling; never blindly repeat an answer or acknowledgement. Codex can use the generic inbox/watch commands; first-party turn delivery for Codex is not included.
 
 ## Three machines
