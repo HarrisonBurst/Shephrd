@@ -146,7 +146,7 @@ func TestArchiveWaitingMain(t *testing.T) {
 	t.Log("84 waiting_main across 52 requests, 26 held, 2 closed: active 84 -> 0 -> 84, unchanged history")
 }
 func TestArchiveRelease(t *testing.T) {
-	for _, tc := range []struct{ name, reason string }{{"safe", "released"}, {"dirty", "empty"}, {"shared", "shared or unresolved"}, {"held", "task is held"}, {"live", "alive"}, {"foreign", "identity"}} {
+	for _, tc := range []struct{ name, reason string }{{"safe", "released"}, {"dirty", "empty"}, {"shared", "shared or unresolved"}, {"held", "task is held"}, {"live", "execution"}, {"missing exit", "execution"}, {"pending launch", "execution"}, {"older pending", "receipt"}, {"wake", "wake"}, {"review", "review"}, {"foreign", "identity"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _, exec := archiveHome(t)
 			path := filepath.Join(c.home, "workspaces", "general", "t_1-1")
@@ -161,7 +161,18 @@ func TestArchiveRelease(t *testing.T) {
  INSERT INTO events(seq,name,task,caller,data,time) VALUES(2,'task.question',1,'worker','{"request":1}','');
  INSERT INTO inbox_items(driver,task,event,state,created_at) VALUES('driver:main',1,2,'acked','')`)
 			exec(`INSERT INTO attempts(task,n,host,harness,model,base,branch,workspace,workspace_state,session,created_at) VALUES(1,1,'test','','','','',?,'held','','')`, path)
+			exec(`INSERT INTO runs(task,attempt,generation,token_hash,host,purpose,dir,liveness,from_seq,started_at,last_activity,launch_state,launch_state_at,exited_at,exit_status,pid,start_time) VALUES(1,1,1,'a','test','start','','exited',0,'now','now','ready','now','now',0,123,'start'); UPDATE tasks SET run=1`)
 			switch tc.name {
+			case "missing exit":
+				exec("UPDATE runs SET exited_at=NULL")
+			case "pending launch":
+				exec("UPDATE runs SET launch_state='pending'")
+			case "older pending":
+				exec(`INSERT INTO runs(task,attempt,generation,token_hash,host,purpose,dir,liveness,from_seq,started_at,last_activity,launch_state) VALUES(1,1,0,'b','test','start','','exited',0,'now','now','pending')`)
+			case "wake":
+				exec("UPDATE tasks SET wake_at='later'")
+			case "review":
+				exec("INSERT INTO pin_reviews(task,event,binding) VALUES(1,2,'pending')")
 			case "dirty":
 				if err := os.WriteFile(filepath.Join(path, ".private"), []byte("keep"), 0600); err != nil {
 					t.Fatal(err)
@@ -171,7 +182,7 @@ func TestArchiveRelease(t *testing.T) {
 			case "held":
 				exec(`UPDATE tasks SET state='held'`)
 			case "live":
-				exec(`INSERT INTO runs(task,attempt,generation,token_hash,host,purpose,dir,liveness,from_seq,started_at,last_activity) VALUES(1,1,1,'','test','start','','unknown',0,'','')`)
+				exec("UPDATE runs SET liveness='unknown'")
 			}
 			got := c.check(t, archiveDigest(t, c, "inbox archive 1"), "")
 			_, err := os.Stat(path)
