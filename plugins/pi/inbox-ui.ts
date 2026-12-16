@@ -48,6 +48,16 @@ function group(item: Notice) {
 
 const context = (item: Notice) => (item.closed ? "closed · " : "") + (item.decision === "answered" ? "answered · " : "");
 
+function formatAge(minutes: number) {
+  if (!minutes) return "now";
+  if (minutes < 60) return `${minutes}min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h` + (minutes % 60 ? ` ${minutes % 60}min` : "");
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d` + (hours % 24 ? ` ${hours % 24}h` : "");
+  return `${Math.floor(days / 7)}w` + (days % 7 ? ` ${days % 7}d` : "");
+}
+
 function eligible(item: Notice, preference?: Preference) {
   if (item.unread !== true || item.open) return false;
   if (preference === "completion") return item.milestone === "completion";
@@ -84,7 +94,7 @@ export function createInboxUI(
     const oldest = decisions.reduce((max, item) => Math.max(max, age(item)), 0);
     const urgent = items.some(item => item.urgent && (item.unread === true || item.open));
     const attention = `${urgent ? "URGENT · " : ""}${total(decisions.length, unknown)} awaiting you`
-      + (decisions.length ? ` · oldest ${oldest}m` : "");
+      + (decisions.length ? ` · oldest ${formatAge(oldest)}` : "");
     if (unlocked && previews.length) {
       return `${urgent || decisions.length || unknown ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
     }
@@ -156,7 +166,7 @@ export function createInboxUI(
           const current = detail && items.find(item => same(detail, item));
           const lines: string[] = [];
           if (current) {
-            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${context(current)}${plain(current.task)} · ${age(current)}m`);
+            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${context(current)}${formatAge(age(current))}`);
             const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
               current.recommendation && `Recommendation: ${current.recommendation}`];
             for (const field of body) {
@@ -179,7 +189,7 @@ export function createInboxUI(
               for (const item of members) {
                 rows.push(item);
                 const prefix = `${item.read ? "read" : item.unread === true ? "new" : "    "} ${item.urgent ? "URGENT " : ""}`;
-                lines.push(`${prefix}${age(item)}m ${context(item)}${plain(item.task)} ${plain(item.summary)}`);
+                lines.push(`${prefix}${formatAge(age(item))} ${context(item)}${plain(item.summary)}`);
               }
             }
             const previous = selected;

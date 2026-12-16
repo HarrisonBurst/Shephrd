@@ -62,6 +62,35 @@ function harness() {
   };
 }
 
+test("oldest uses elapsed whole minutes and at most two adjacent units", t => {
+  const now = Date.parse(approval.created);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const h = harness();
+  t.after(h.dispose);
+  for (const [minutes, age] of [
+    [-1, "now"], [0.99, "now"], [1, "1min"], [59, "59min"], [60, "1h"], [61, "1h 1min"],
+    [1439, "23h 59min"], [1440, "1d"], [1561, "1d 2h"], [10079, "6d 23h"],
+    [10080, "1w"], [9 * 1440 + 60, "1w 2d"], [365 * 1440, "52w 1d"],
+  ] as const) {
+    const created = new Date(now - minutes * 60000).toISOString();
+    h.replace(snapshot({ ...approval, id: 44, created }, approval));
+    assert.ok(h.line().includes(`oldest ${age} ·`), h.line());
+  }
+});
+
+test("rows and details omit task labels but retain context and authored references", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(result.created) + 61 * 60000 });
+  const h = harness();
+  t.after(h.dispose);
+  h.replace(snapshot({ ...result, task: "t_458", urgent: true, closed: true, decision: "answered", summary: "See t_123" }));
+  h.open();
+  assert.match(h.screen(), /new URGENT 1h 1min closed · answered · See t_123/);
+  assert.doesNotMatch(h.screen(), /t_458/);
+  h.press("confirm");
+  assert.match(h.screen(), /Unread · URGENT · closed · answered · 1h 1min\nSee t_123/);
+  assert.doesNotMatch(h.screen(), /t_458/);
+});
+
 test("completion while typing/streaming replaces one line only, without replay, digest or model", t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-12T12:12:00Z") });
   const h = harness();
@@ -69,7 +98,7 @@ test("completion while typing/streaming replaces one line only, without replay, 
   h.setUnlocked(true);
   h.replace(snapshot(approval));
   h.replace(snapshot(approval, result));
-  assert.match(h.line(), /1 awaiting you · oldest 12m.*SSH investigation complete/);
+  assert.match(h.line(), /1 awaiting you · oldest 12min.*SSH investigation complete/);
   assert.equal(h.focus(), editor);
   t.mock.timers.tick(4999);
   h.replace(snapshot(approval, result));
@@ -77,7 +106,7 @@ test("completion while typing/streaming replaces one line only, without replay, 
   t.mock.timers.tick(1);
   assert.match(h.line(), /3 running roots · 1 unread/);
   t.mock.timers.tick(60000);
-  assert.match(h.line(), /oldest 13m/);
+  assert.match(h.line(), /oldest 13min/);
   h.replace(snapshot({ ...result, rev: "r8" }), true);
   assert.match(h.line(), /0 awaiting you.*1 unread/);
   assert.equal(h.focus(), editor);
@@ -296,12 +325,12 @@ test("V1 baseline and disconnect reset", () => {
 test("bounded navigation and detail scrolling on resize", () => {
   const h = harness();
   h.setUnlocked(true);
-  h.replace(snapshot(...Array.from({ length: 30 }, (_, id) => ({ ...result, id, task: `task${id}` }))));
+  h.replace(snapshot(...Array.from({ length: 30 }, (_, id) => ({ ...result, id, summary: `Update ${id}: ${result.summary}` }))));
   h.open();
   h.tui.terminal.rows = 8;
   h.screen(25);
   for (let i = 0; i < 29; i++) h.press("down");
-  assert.match(h.screen(25), /> new.*task29/);
+  assert.match(h.screen(25), /> new.*Update 29/);
   h.press("up");
   h.screen();
   h.press("confirm");
