@@ -164,6 +164,7 @@ Each command's behavior is defined by the spec named in its row.
 | `report progress`, `notify`, `question`, `result`, `blocker`, `note` | A run reports on its own task; `notify` optionally accepts `--request <seq>` on a driver task without changing that request | [Notification](notifications.md) |
 | `inbox view [--watch]`, `inbox mark <id> read --rev <revision>` | Scoped viewer only, never operational handling | Scoped viewer below |
 | `inbox viewer issue local <path>`, `inbox viewer issue ssh`, `inbox viewer list`, `inbox viewer revoke <id>` | Home operator only | Scoped viewer below |
+| `inbox archive <id>... [--apply <digest>]`, `inbox unarchive <id>... [--apply <digest>]`, `inbox archived` | Main owner only, explicit preview then exact selection | [Archive](notifications.md#archive) |
 | `inbox [--all]`, `inbox wait --after <item>`, `inbox ack <item>` | The owner reads or watches its pending items, then explicitly acknowledges handled ones | [Notification](notifications.md) |
 | `surface submit --thread <id> <text|->` | Surface-only bounded input, with the envelope `--key` as a surface-scoped retry key | [Surface mailbox](#surface-mailbox-substrate) |
 | `surface replies --thread <id> [--after <id>]`, `surface ack --thread <id> <cursor>` | Surface-only output page and durable acknowledgement for that surface/thread | [Surface mailbox](#surface-mailbox-substrate) |

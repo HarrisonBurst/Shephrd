@@ -48,11 +48,11 @@ func InboxView(q Querier, driver string) (InboxSnapshot, error) {
 func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	rows, err := q.Query(`WITH decisions AS (
 		SELECT i.id FROM inbox_items i JOIN events e ON e.seq = i.event
-		WHERE i.driver = ?1 AND e.name = 'task.question'
+		WHERE i.driver = ?1 AND i.archive_key = '' AND e.name = 'task.question'
 		AND NOT EXISTS (SELECT 1 FROM events r WHERE r.task = i.task AND r.name = 'task.reply'
 			AND json_extract(r.data, '$.reply_to') = e.seq)
 	), recent AS (
-		SELECT id FROM inbox_items WHERE driver = ?1 AND state = 'acked' AND id NOT IN decisions
+		SELECT id FROM inbox_items WHERE driver = ?1 AND state = 'acked' AND archive_key = '' AND id NOT IN decisions
 		ORDER BY id DESC LIMIT 50
 	), retained AS (
 		SELECT id FROM inbox_items WHERE driver = ?1 AND state = 'pending'

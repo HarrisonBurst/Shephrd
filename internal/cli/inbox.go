@@ -37,7 +37,7 @@ func inboxCommand(a *app) *cobra.Command {
 		}
 		where := `i.driver = ? AND i.state = 'pending'`
 		if all {
-			where = `i.driver = ?`
+			where = `i.driver = ? AND i.archive_key = ''`
 		}
 		items, err := coord.Items(db, where, caller.String())
 		return map[string]any{"items": items}, err
@@ -101,7 +101,7 @@ func inboxCommand(a *app) *cobra.Command {
 	view.Flags().Bool("watch", false, "Stream full replacement snapshots")
 	mark := &cobra.Command{Use: "mark <id> read", Short: "Mark exactly one current revision read"}
 	mark.Flags().String("rev", "", "Required item revision")
-	cmd.AddCommand(ack, wait, viewer, view, mark)
+	cmd.AddCommand(ack, wait, viewer, view, mark, archiveCommand(a, "archive"), archiveCommand(a, "unarchive"), archiveCommand(a, "archived"))
 	return cmd
 }
 
