@@ -384,7 +384,9 @@ func TestDecisionGuidanceReachesEachRole(t *testing.T) {
 		{"main", "", []string{
 			"Leave routine decisions and troubleshooting with the delegated role",
 			"Coordinate cross-repository work",
-			"wait for inbox events",
+			"briefly confirm the handoff and promptly end the foreground turn",
+			"Waiting for inbox events is passive",
+			"Do not hold the turn open, sleep, poll the inbox or check delegated work to return a result in the same turn",
 			"Do not poll sub-drivers or workers",
 			"ask the responsible sub-driver for missing evidence or follow-up",
 			"Do not repeat SSH probes, rerun tests or inspect processes and worktrees",
