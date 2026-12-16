@@ -24,15 +24,18 @@ func TaskStatuses(q Querier, ids ...int64) (map[int64]TaskStatus, error) {
 }
 
 type TreeCounts struct {
-	ActiveTrees  int `json:"active_trees"`
-	UnknownTrees int `json:"unknown_trees"`
+	ActiveTrees   int `json:"active_trees"`
+	UnknownTrees  int `json:"unknown_trees"`
+	RunningAgents int `json:"running_agents"`
 }
 
 func DriverTreeCounts(q Querier, driver string) (TreeCounts, error) {
+	running := 0
 	active, unknown := make(map[int64]bool), make(map[int64]bool)
 	err := visitStatuses(q, `t.root IN (SELECT id FROM tasks WHERE parent IS NULL AND driver = ?)`, driver, func(id, root int64, status TaskStatus) {
 		switch status.ExecutionState {
 		case "running":
+			running++
 			active[root] = true
 		case "unknown":
 			unknown[root] = true
@@ -41,7 +44,7 @@ func DriverTreeCounts(q Querier, driver string) (TreeCounts, error) {
 	if err != nil {
 		return TreeCounts{}, err
 	}
-	return TreeCounts{ActiveTrees: len(active), UnknownTrees: len(unknown)}, nil
+	return TreeCounts{ActiveTrees: len(active), UnknownTrees: len(unknown), RunningAgents: running}, nil
 }
 
 func visitStatuses(q Querier, where, arg string, visit func(id, root int64, status TaskStatus)) error {

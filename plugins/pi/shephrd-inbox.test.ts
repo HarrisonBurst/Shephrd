@@ -241,6 +241,13 @@ test("V1 activity replaces running roots without inferring activity from older s
   assert.equal(h.status(), "0 awaiting you · 0 working · 0 unread · F6 inbox");
   await h.send({ ...legacy, active_trees: 0, unknown_trees: 0 });
   assert.equal(h.status(), "0 awaiting you · 0 working · 0 unread · F6 inbox");
+  const tree = { ...legacy, active_trees: 1, unknown_trees: 2 };
+  for (const running_agents of [3, 2]) {
+    await h.send({ ...tree, running_agents });
+    assert.equal(h.status(), `0 awaiting you · ${running_agents} working · 0 unread · F6 inbox`);
+  }
+  await h.send(tree);
+  assert.equal(h.status(), "0 awaiting you · 1 working · 0 unread · F6 inbox");
   await h.send(legacy);
   assert.equal(h.status(), "0 awaiting you · 5 running roots · 0 unread · F6 inbox");
   assert.deepEqual(h.views, []);
@@ -370,6 +377,7 @@ test("malformed, incompatible, duplicate or incomplete input fails closed", asyn
     { request: 1.5 }, { created: "2026-02-30T12:00:00Z" }, { created: "2026-01-01" }];
   for (const value of ["{", { ...snapshot, version: 2 }, { version: 1 }, { ...snapshot, working: -1 },
     ...[undefined, null, "1", false, -1, 0.5, Number.MAX_SAFE_INTEGER + 1].flatMap(value => [
+      ...(value === undefined ? [] : [{ ...snapshot, running_agents: value }]),
       { ...snapshot, active_trees: value, unknown_trees: 0 },
       { ...snapshot, active_trees: 0, unknown_trees: value },
       { ...snapshot, working: value, active_trees: 0, unknown_trees: 0 },

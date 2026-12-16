@@ -47,7 +47,7 @@ func testPiWorkflow(t *testing.T, mode string) {
 			"t_1": {{{"shephrd": []string{"task", "create", "--repo", "api", "--objective", "PrivateOne"}},
 				{"shephrd": []string{"task", "create", "--repo", "api", "--objective", "PrivateTwo"}},
 				{"shephrd": []string{"task", "start", "t_2"}}, {"shephrd": []string{"task", "start", "t_3"}},
-				{"report": []string{"note", "Waiting on both"}}}},
+				{"wait": "parent"}, {"report": []string{"note", "Waiting on both"}}}},
 			"t_2": {{{"wait": "one"}, {"work": "One"}, {"report": []string{"result", "One ready"}}}},
 			"t_3": {{{"wait": "two"}, {"work": "Two"}, {"report": []string{"result", "Two ready"}}}},
 		})
