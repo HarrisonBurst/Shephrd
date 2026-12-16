@@ -25,9 +25,9 @@ import (
 //go:embed interactive.ts
 var observer []byte
 
-func Interactive(ctx context.Context, db *store.Store, cfg *config.Config, getenv config.Getenv, in io.Reader, out io.Writer, manual bool) (any, error) {
+func Interactive(ctx context.Context, db *store.Store, cfg *config.Config, getenv config.Getenv, in io.Reader, out io.Writer, manual bool, gate sendGate) (any, error) {
 	denied := fault.New("interactive_unavailable", "requires a local terminal and idle registered Pi main")
-	if in != os.Stdin || out != os.Stdout || syscall.Getpgrp() != os.Getpid() || cfg.Home != "" || cfg.Driver != "main" || cfg.MainPi.Model == "" || len(cfg.Plugins) != 0 {
+	if in != os.Stdin || out != os.Stdout || syscall.Getpgrp() != os.Getpid() || cfg.Home != "" || cfg.Driver != "main" || !manual && (cfg.MainPi.Model == "" || len(cfg.Plugins) != 0) {
 		return nil, denied
 	}
 	for _, fd := range []int{0, 1} {
@@ -40,7 +40,7 @@ func Interactive(ctx context.Context, db *store.Store, cfg *config.Config, geten
 		return nil, err
 	}
 	if manual {
-		return manualInteractive(ctx, db, cfg, getenv, id)
+		return manualInteractive(ctx, db, cfg, getenv, id, gate)
 	}
 	var s State
 	err = db.Write(ctx, func(tx *store.Tx) error {
@@ -102,9 +102,16 @@ func runInteractive(ctx context.Context, db *store.Store, cfg *config.Config, ge
 		w.Close()
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "pi", "--model", s.PiModel, "--session-dir", sessions, "--session", path, "-e", ext)
+	args := []string{"--session-dir", sessions, "--session", path, "-e", ext}
+	if s.PiModel != "" {
+		args = append(args, "--model", s.PiModel)
+	}
+	cmd := exec.CommandContext(ctx, "pi", args...)
+	if s.manual {
+		cmd.Env = append(cmd.Env, "SHEPHRD_REVIEW_DIR="+dir)
+	}
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "SHEPHRD_MAIN_TOKEN=") {
+		if !strings.HasPrefix(entry, "SHEPHRD_MAIN_TOKEN=") && !strings.HasPrefix(entry, "SHEPHRD_REVIEW_DIR=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
@@ -125,6 +132,11 @@ func runInteractive(ctx context.Context, db *store.Store, cfg *config.Config, ge
 		child, err := proc.Of(cmd.Process.Pid)
 		if err != nil {
 			return
+		}
+		if s.manual {
+			finished := make(chan struct{})
+			go func() { defer close(finished); reviewQuestions(ctx, db, cfg, s, child, dir) }()
+			defer func() { cancel(); <-finished }()
 		}
 		observe(ctx, db, cfg, getenv, s, child, dir, path, r)
 	}()

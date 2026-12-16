@@ -164,7 +164,8 @@ func TestInboxViewer(t *testing.T) {
 
  DROP INDEX events_reply;
  ALTER TABLE inbox_items DROP COLUMN read_rev;
- DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 18`); err != nil {
+ DROP TABLE question_reviews;
+ DELETE FROM schema_migrations WHERE version BETWEEN 9 AND 19`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

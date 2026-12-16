@@ -59,6 +59,17 @@ func checkQuestion(tx *store.Tx, t *Task, question int64, rev string, reply bool
 	return request, escalated, nil
 }
 
+func QuestionPending(tx *store.Tx, t *Task, question int64, rev string) (bool, error) {
+	_, _, err := checkQuestion(tx, t, question, rev, true)
+	if err != nil {
+		switch fault.As(err).Kind {
+		case "invalid_reply", "stale_revision":
+			return false, nil
+		}
+	}
+	return err == nil, err
+}
+
 func RouteQuestion(tx *store.Tx, c Caller, ref string, question int64, rev string, withdraw bool, reason string) (int64, error) {
 	if c.Kind != "driver" || c.Name != "main" {
 		return 0, fault.New("not_owner", "only main can route a decision")
