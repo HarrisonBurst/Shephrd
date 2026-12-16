@@ -170,7 +170,7 @@ Read the current attempt and latest run generation together from the store. This
 
 ### Execution counts by owned tree
 
-In one snapshot, group tasks by `tasks.root` under the root's current driver. Include the root itself, even a standalone worker. Adoption transfers the whole tree between owners. Count each root once in `active_trees` if any execution is `running`, and independently once in `unknown_trees` if any is `unknown`. A tree can count in both. Idle, starting and stopping executions contribute neither and do not hide active descendants. Task state, wakes and requests do not contribute. Both counts include zero; the legacy `working` field retains its existing meaning.
+In one snapshot, group tasks by `tasks.root` under the root's current driver. Include the root itself, even a standalone worker. Adoption transfers the whole tree between owners. Count each root once in `active_trees` if any execution is `running`, and independently once in `unknown_trees` if any is `unknown`. A tree can count in both. Idle, starting and stopping executions contribute neither and do not hide active descendants. Task state, wakes and requests do not contribute. For inbox snapshots, also count each task with `running` execution once in `running_agents`, including concurrent sub-drivers and workers in the same tree. All counts include zero; the legacy `working` field retains its existing meaning.
 
 ## Reconciliation
 

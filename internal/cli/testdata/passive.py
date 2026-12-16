@@ -48,23 +48,24 @@ def tree_workflow():
     def cli(*args, **kwargs):
         return json.loads(subprocess.check_output(['shephrd', *args], **kwargs))
 
-    def check(children, *, check_display=True):
-        active = int('running' in children)
-        wait(lambda: [t['execution_state'] for t in cli('task', 'list', '--all')['tasks']] == ['idle', *children])
+    def check(parent, children):
+        running = [parent, *children].count('running')
+        active = int(running > 0)
+        wait(lambda: [t['execution_state'] for t in cli('task', 'list', '--all')['tasks']] == [parent, *children])
         listed = cli('task', 'list')
         shown = cli('task', 'show', 't_1')
         root, = listed['tasks']
         for task in [root, shown['task']]:
-            assert (task['state'], task['task_state'], task['execution_state']) == ('running', 'open', 'idle')
+            assert (task['state'], task['task_state'], task['execution_state']) == ('running', 'open', parent)
         assert [t['execution_state'] for t in shown['children']] == children
         view = cli('inbox', 'view', env=dict(os.environ, SHEPHRD_VIEWER_FILE=os.environ['SHEPHRD_PI_PASSIVE_FILE']))
         for snapshot in [listed, view]:
             assert (snapshot['active_trees'], snapshot['unknown_trees']) == (active, 0), snapshot
         assert view['working'] == 1 and view['items'] == []
-        if check_display:
-            wait(lambda: f'{active} working'.encode() in screen)
+        assert view['running_agents'] == running and 'running_agents' not in listed
+        wait(lambda: f'{running} working'.encode() in screen)
         assert not path('calls').exists()
-        print(children, 'active', active, 'unknown 0 legacy 1')
+        print(running, 'working', 'active', active, 'unknown 0 legacy 1')
 
     for restart in [False, True]:
         with subprocess.Popen(['shephrd', 'daemon']) as daemon:
@@ -75,15 +76,20 @@ def tree_workflow():
                     os.kill(watcher, signal.SIGKILL)
                     screen.clear()
                     wait(lambda: len(watchers()) == 1 and watcher not in watchers())
-                check(['running', 'running'])
+                if not restart:
+                    check('running', ['running', 'running'])
+                    screen.clear()
+                    path('.fakeharness/parent').touch()
+                check('idle', ['running', 'running'])
                 if not restart:
                     daemon.kill()
                     continue
+                screen.clear()
                 path('.fakeharness/one').touch()
-                check(['idle', 'running'], check_display=False)
+                check('idle', ['idle', 'running'])
                 screen.clear()
                 path('.fakeharness/two').touch()
-                check(['idle', 'idle'])
+                check('idle', ['idle', 'idle'])
                 db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
                 assert db.execute('select task, liveness from runs order by task').fetchall() == [(i, 'exited') for i in (1, 2, 3)]
             finally:

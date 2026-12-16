@@ -24,7 +24,7 @@ export type Notice = {
   milestone?: "requested" | "completion";
 };
 
-export type Snapshot = { version: 1; working: number; items: readonly Notice[] } & (
+export type Snapshot = { version: 1; working: number; running_agents?: number; items: readonly Notice[] } & (
   | { active_trees: number; unknown_trees: number }
   | { active_trees?: never; unknown_trees?: never }
 );
@@ -100,10 +100,11 @@ export function createInboxUI(
     }
     const unread = items.filter(item => group(item) === "Unread").length;
     const count = total(unread, items.some(item => item.unread === undefined));
-    const trees = snapshot.active_trees === undefined
+    const running = snapshot.running_agents ?? snapshot.active_trees;
+    const activity = running === undefined
       ? `${snapshot.working} running roots`
-      : `${snapshot.active_trees} working`;
-    return `${attention} · ${trees} · ${count} unread · F6 inbox`;
+      : `${running} working`;
+    return `${attention} · ${activity} · ${count} unread · F6 inbox`;
   }
 
   ctx.ui.setWidget("shephrd-inbox", tui => {

@@ -47,6 +47,7 @@ function parseSnapshot(line: string): InboxSnapshot {
   const snapshot = JSON.parse(line);
   if (snapshot?.version !== 1 || !Array.isArray(snapshot.items) ||
       !validCount(snapshot.working) ||
+      (snapshot.running_agents !== undefined && !validCount(snapshot.running_agents)) ||
       ((snapshot.active_trees !== undefined || snapshot.unknown_trees !== undefined) &&
        (!validCount(snapshot.active_trees) || !validCount(snapshot.unknown_trees)))) {
     throw new Error("Invalid inbox snapshot");
