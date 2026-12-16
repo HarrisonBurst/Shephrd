@@ -27,7 +27,11 @@ func TestInboxActivation(t *testing.T) {
 				DROP TABLE inbox_activation;
 
 				DROP TABLE question_reviews;
-				DELETE FROM schema_migrations WHERE version BETWEEN 18 AND 19`)
+				DROP TRIGGER changed_decision;
+ DROP TRIGGER changed_closure;
+ ALTER TABLE inbox_items DROP COLUMN archive_key;
+ ALTER TABLE inbox_items DROP COLUMN archive_generation;
+ DELETE FROM schema_migrations WHERE version BETWEEN 18 AND 20`)
 			switch evidence {
 			case "viewer":
 				exec(`INSERT INTO inbox_viewers VALUES('existing','ssh','driver:main')`)
