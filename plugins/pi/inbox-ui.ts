@@ -184,7 +184,10 @@ export function createInboxUI(
       let offset = 0;
       let lastLine = 0;
       let warning: string | undefined;
-      const canAdd = (row: Row | undefined) => addToChat && row && typeof row !== "string" && !row.read && group(row) === "Unread";
+      const canAdd = (row: Row | undefined) => addToChat && row && typeof row !== "string" && (
+        (group(row) === "Awaiting you" && row.question !== undefined) ||
+        (!detail && !row.read && group(row) === "Unread")
+      );
       const finish = () => {
         close = undefined;
         done();
@@ -254,8 +257,6 @@ export function createInboxUI(
               }
             }
             selected ??= first ?? rows[0];
-            displayed = selected;
-            renderedItems = items;
             if (!selected) {
               top = 0;
               lines.push("Inbox empty");
@@ -274,13 +275,15 @@ export function createInboxUI(
           const body = lines.slice(start, start + height);
           while (body.length < height) body.push("");
           const target = current ?? selected;
+          displayed = target;
+          renderedItems = items;
           const feedback = target && typeof target !== "string" && reads.get(target.id);
-          const hint = current ? "↑↓ j/k scroll · Esc back" : (canAdd(selected) ? "c add to chat · " : "")
-            + (cells >= 74 || (!canAdd(selected) && cells >= 56) ? "↑↓ j/k move · Enter toggle/details · r read · Esc close" : "↑↓ j/k · Enter open · r read · Esc close");
+          const chat = canAdd(target) ? "c add to chat · " : "";
+          const hint = current ? "↑↓ j/k scroll · Esc back" : (cells >= 74 || (!chat && cells >= 56) ? "↑↓ j/k move · Enter toggle/details · r read · Esc close" : "↑↓ j/k · Enter open · r read · Esc close");
           const message = !feedback ? undefined : feedback.state === "failed"
             ? "Read not confirmed · " + (current ? "Esc then " : "") + "r to retry"
             : "Marking read…" + (feedback.state === "waiting" ? " awaiting snapshot" : "");
-          const footer = warning ?? message ?? hint;
+          const footer = chat + (warning ?? message ?? hint);
           if (!framed) return [...body, footer].map(line => truncateToWidth(line, cells));
           const frame = (line: string) => {
             const clipped = truncateToWidth(line, cells);
@@ -297,6 +300,17 @@ export function createInboxUI(
           if (keys.matches(data, "tui.select.cancel")) {
             if (!detail) return finish();
             detail = undefined;
+            displayed = undefined;
+          } else if (matchesKey(data, "c") && addToChat && displayed && typeof displayed !== "string" &&
+                     renderedItems === items && canAdd(displayed)) {
+            warning = addToChat(displayed);
+            if (!warning) {
+              void requestRead(displayed);
+              finish();
+              const kind = displayed.open ? "question" : "update";
+              ctx.ui.notify(`Inbox ${kind} added to chat. Send your follow-up when ready.`);
+              return;
+            }
           } else {
             const step = keys.matches(data, "tui.select.down") || matchesKey(data, "j") ? 1 :
               keys.matches(data, "tui.select.up") || matchesKey(data, "k") ? -1 : 0;
@@ -312,14 +326,6 @@ export function createInboxUI(
                   if (!enter) return;
                   if (!collapsed.delete(selected)) collapsed.add(selected);
                   renderedItems = undefined;
-                } else if (!enter && matchesKey(data, "c") && addToChat && canAdd(selected)) {
-                  warning = addToChat(selected);
-                  if (!warning) {
-                    void requestRead(selected);
-                    finish();
-                    ctx.ui.notify("Inbox update added to chat. Send your follow-up when ready.");
-                    return;
-                  }
                 } else if (enter || matchesKey(data, "r")) {
                   if (enter) {
                     detail = selected;

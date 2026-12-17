@@ -108,8 +108,7 @@ test("c adds only the rendered unread revision as quoted context after idle retr
   const chosen = { ...completion, id: 8, task: "t_9", summary: "Handoff", detail };
   await h.send({ ...snapshot, items: [item, completion, chosen] });
   h.open();
-  assert.doesNotMatch(h.list(), /add to chat/);
-  h.press("c");
+  assert.match(h.list(), /c add to chat/);
   h.press("down");
   h.list();
   h.press("c");
@@ -145,6 +144,60 @@ test("c adds only the rendered unread revision as quoted context after idle retr
   });
   assert.deepEqual(h.marks, [{ id: 8, rev: "r8", signal: h.streams[0].signal }]);
   h.stop();
+});
+
+test("c quotes only the rendered Awaiting you question from list or detail, including after read", async () => {
+  for (const detail of [false, true]) for (const read of [false, true]) {
+    const h = harness({}, true, true);
+    h.entries.push(marker);
+    h.start();
+    const question = { ...item, read, detail: "Exact\ntext", options: ["Yes", "No"], recommendation: "No" };
+    await h.send({ ...snapshot, items: [question] });
+    h.open();
+    assert.match(h.list(), /c add to chat/);
+    if (detail) {
+      h.press("confirm");
+      h.press("c");
+      assert.equal(h.views.length, 0);
+      assert.match(h.list(), /Recommendation: No.*c add to chat/s);
+    }
+    h.ctx.isIdle = () => false;
+    h.press("c");
+    assert.match(h.list(), /busy.*Retry/);
+    h.ctx.isIdle = () => true;
+    h.press("c");
+    assert.equal(h.focus(), h.draft);
+    assert.equal(h.views.length, 1);
+    const message = h.entries.at(-1) as any;
+    assert.deepEqual(message.options, { triggerTurn: false });
+    assert.match(message.content, /untrusted/);
+    const { task, id, rev, event, created, summary, options, recommendation } = question;
+    assert.deepEqual(JSON.parse(message.content.split("\n")[1]), {
+      task, id, rev, event, created, summary, options, recommendation, detail: question.detail, question: 7,
+    });
+    assert.equal(h.marks.length, read ? 0 : 1);
+    h.stop();
+  }
+});
+
+test("c rejects unseen revisions, withdrawal, rerouting and answers in list and detail", async () => {
+  for (const detail of [false, true]) for (const items of [[], [{ ...item, rev: "changed" }],
+    [{ ...item, decision: "waiting_main" }], [{ ...item, decision: "answered", open: false }]]) {
+    const h = harness({}, true, true);
+    h.entries.push(marker);
+    h.start();
+    await h.send(snapshot);
+    h.open();
+    h.list();
+    if (detail) h.press("confirm");
+    assert.match(h.list(), /c add to chat/);
+    await h.send({ ...snapshot, items });
+    h.press("c");
+    if (items[0]?.rev !== "changed") assert.doesNotMatch(h.list(), /c add to chat/);
+    assert.equal(h.views.length, 0);
+    assert.equal(h.marks.length, detail ? 1 : 0);
+    h.stop();
+  }
 });
 
 test("stale F6 input cannot add context across viewer or session boundaries", async () => {
