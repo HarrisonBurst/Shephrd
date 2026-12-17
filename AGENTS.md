@@ -15,6 +15,12 @@ This file governs contributors and implementation, investigation, test, document
 
 ## Verification
 
+CI runs on Ubuntu only. Before every push, run the full test suite locally on macOS against the exact commit to be pushed. Do not push unless it passes.
+
+```sh
+GOFLAGS=-p=1 GO_TEST_FLAGS='-count=1 -timeout=25m' make test
+```
+
 Run the focused tests for the changed package first. Before delivery, run:
 
 ```sh

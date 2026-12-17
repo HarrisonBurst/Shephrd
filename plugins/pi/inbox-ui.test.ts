@@ -14,7 +14,7 @@ const approval: Notice = {
 };
 const snapshot = (...items: Notice[]) => ({ version: 1 as const, working: 3, items });
 
-function harness() {
+function harness(receipt = async () => true, bold = (s: string) => s) {
   const marks: unknown[] = [];
   let widget: any;
   let overlay: any;
@@ -34,16 +34,17 @@ function harness() {
         assert.equal(options.overlay, true);
         assert.equal(overlay, undefined);
         return new Promise<void>(resolve => {
-          overlay = factory(tui, {}, keys, () => { overlay = undefined; resolve(); });
+          overlay = factory(tui, { fg: (_: string, s: string) => s, bold }, keys, () => { overlay = undefined; resolve(); });
         });
       },
     } as any,
   };
   const view = createInboxUI(ctx, {
     matchesKey: (data, key) => data === key,
+    visibleWidth: (s: string) => s.length,
     truncateToWidth: (text, width) => text.slice(0, width),
     wrapTextWithAnsi: (text, width) => text.match(new RegExp(`.{1,${width}}`, "gu")) ?? [],
-  }, mark => marks.push(mark))!;
+  }, mark => { marks.push(mark); return receipt(); })!;
   registerInboxShortcut({ registerShortcut(key, options) {
     assert.equal(key, "f6");
     shortcut = options.handler;
@@ -84,10 +85,10 @@ test("rows and details omit task labels but retain context and authored referenc
   t.after(h.dispose);
   h.replace(snapshot({ ...result, task: "t_458", urgent: true, closed: true, decision: "answered", summary: "See t_123" }));
   h.open();
-  assert.match(h.screen(), /new URGENT 1h 1min closed · answered · See t_123/);
+  assert.match(h.screen(), /new +1h 1min +URGENT · closed · answered · See t_123/);
   assert.doesNotMatch(h.screen(), /t_458/);
   h.press("confirm");
-  assert.match(h.screen(), /Unread · URGENT · closed · answered · 1h 1min\nSee t_123/);
+  assert.match(h.screen(), /Unread updates · URGENT · closed · answered · 1h 1min.*See t_123/s);
   assert.doesNotMatch(h.screen(), /t_458/);
 });
 
@@ -129,7 +130,7 @@ test("F6 groups, read-only actions and replacement preserve decisions until reso
   assert.deepEqual(h.marks, [{ id: 43, rev: "a" }]);
   h.replace(snapshot(result, { ...approval, pending: false, read: true }));
   h.press("cancel");
-  assert.match(h.screen(), /Awaiting you.*\n> read.*Maintain fork/);
+  assert.match(h.screen(), /Awaiting you.*\n│ > read.*Maintain fork/);
   h.press("down");
   h.press("down");
   assert.match(h.screen(), /> new.*SSH/);
@@ -319,6 +320,80 @@ test("V1 baseline and disconnect reset", () => {
   assert.ok(h.line(22).length <= 22);
   assert.doesNotMatch(h.line(), /SSH/);
   assert.deepEqual(h.marks, []);
+  h.dispose();
+});
+
+test("framed leads, literal detail and adjacent focus survive delayed snapshots", async () => {
+  const h = harness();
+  const blocked = { ...result, kind: "blocker" as const, summary: "## **Build held**. More here\r\n\r\n- second\x1b[31m" };
+  const next = { ...result, id: 44 };
+  h.replace(snapshot(approval, blocked, next));
+  h.open();
+  const list = h.screen(60);
+  assert.match(list, /Unread updates.*Blocker · Build held\./s);
+  assert.doesNotMatch(list, /More here/);
+  h.press("j");
+  h.press("j");
+  h.press("r");
+  assert.deepEqual(h.marks, []);
+  h.screen(60);
+  h.press("r");
+  h.press("r");
+  assert.match(h.screen(60), /Marking read/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.screen(60), /> new.*awaiting snapshot/s);
+  h.press("confirm");
+  const detail = h.screen(60);
+  assert.equal(detail.split("\n").length, list.split("\n").length);
+  assert.ok(detail.split("\n").every((line: string) => line.length === 60));
+  assert.match(detail, /More here.*\n│ +│\n│ - second/);
+  assert.doesNotMatch(detail, /\x1b/);
+  assert.equal(h.marks.length, 1);
+  h.replace(snapshot(approval, { ...blocked, unread: false, read: true }, next));
+  h.press("cancel");
+  h.press("r");
+  assert.equal(h.marks.length, 1);
+  assert.match(h.screen(60), /> new.*SSH/);
+  h.press("k");
+  assert.match(h.screen(60), /> .*Unread updates/);
+  h.dispose();
+});
+
+test("failed read allows manual retry and a late receipt cannot affect a replacement", async () => {
+  let reply!: (ok: boolean) => void;
+  const h = harness(() => new Promise(resolve => { reply = resolve; }));
+  h.replace(snapshot(result));
+  h.open();
+  h.screen();
+  h.press("r");
+  reply(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(h.screen(), /Read not confirmed/);
+  h.press("r");
+  assert.equal(h.marks.length, 2);
+  h.replace(snapshot({ ...result, rev: "r8" }));
+  reply(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(h.screen(), /Marking|confirmed/);
+  h.dispose();
+});
+
+test("detail emphasizes one literal lead line and generated labels only", () => {
+  const emphasized: string[] = [];
+  const h = harness(undefined, s => { emphasized.push(s); return s; });
+  h.replace(snapshot({ ...approval, summary: "\n## Ask 東京\n**literal**\x1b[31m" }));
+  h.open();
+  h.screen();
+  h.press("confirm");
+  emphasized.length = 0;
+  const detail = h.screen();
+  assert.match(detail, /## Ask 東京.*\*\*literal\*\*/s);
+  assert.doesNotMatch(detail, /\x1b/);
+  assert.deepEqual(emphasized.slice(0, -1), ["## Ask 東京", "Option:", "Option:", "Recommendation:"]);
+  h.replace(snapshot({ ...approval, summary: "a".repeat(150) }));
+  emphasized.length = 0;
+  h.screen(44);
+  assert.deepEqual(emphasized.filter(s => s.startsWith("a")), ["a".repeat(40)]);
   h.dispose();
 });
 

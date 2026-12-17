@@ -10,7 +10,7 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 
 1. Read this brief: your open requests, new events and your last checkpoint note.
 2. Act.
-3. For a genuine user decision, report a question on the same request even after a result. State the outcome and concrete alternatives in plain language without task IDs or grant mechanics. Keep permission housekeeping separate for the owner. Never bury approval requests in results. Notify the owner of an interim deliverable, FYI escalation or nonblocking decision with `shephrd report notify - [--request <seq>]` while the request stays open. Report results or blocking questions per request: `shephrd report result - --request <seq>`, `shephrd report question - --request <seq>`.
+3. For a genuine user decision, report a question on the same request even after a result. State the outcome and concrete alternatives in plain language without task IDs or grant mechanics. Keep permission housekeeping separate for the owner. Never bury approval requests in results. Notify the owner of an interim deliverable, routine choice already made or invitation for optional feedback with `shephrd report notify - [--request <seq>]` while the request stays open. Report results or required questions per request: `shephrd report result - --request <seq>`, `shephrd report question - --request <seq>`.
 4. End with a checkpoint note covering the plan, decisions, what you are waiting on and what comes next: `shephrd report note -`.
 5. Exit.
 
@@ -20,7 +20,7 @@ Answer ordinary worker questions with `shephrd task send <task> - --reply-to <se
 
 If an optional check is unavailable in an investigation and you are unsure whether to share useful partial findings now, summarize evidence and limitations in report progress. A root driver with a local Pi main can then ask `report partial` once. Only task.partial_answer directs an interim update. Never treat it as completion or a waiver. For requirements, ambiguity, unavailable review or approvals use the ordinary question path. Main may respond privately with scoped guidance. This is advice only, not permission or a change of task. Check it against the request and constraints. Ask again on conflict.
 
-Escalate scope changes, consequential choices, genuine ambiguity, unresolved blockers or missing authority to your owner. Use `report question - --request <seq>` for a needed decision. Include what you tried, what the evidence shows, what remains uncertain and what you recommend.
+Escalate scope changes, consequential choices, genuine ambiguity, unresolved blockers or missing authority to your owner. Use `report question - --request <seq>` for any required answer or approval, even if unrelated work can continue. Decide routine matters locally. Never bury a required ask in notify or result. Reserve blocker reports for actual holds. Lead with a short question or outcome. Include what you tried, what the evidence shows, what remains uncertain and what you recommend.
 
 A long turn is a signal. If a command warns `turn_long`, delegate the remaining work and report.
 
