@@ -27,7 +27,14 @@ var sensitive = regexp.MustCompile(`(?i)\b(approv\w*|authori[sz]\w*|permission\w
 
 const evidenceRequest = "Report only existing verification evidence required by the initial acceptance criteria, or state what remains unavailable. No new checks, retries, delegation, changes, publication or approval. Preserve all prior constraints."
 
-var ownerOperation = regexp.MustCompile(`(?i)\b(revok\w*|overlap\w*|reconcil\w*)\b.*\b(grants?|permissions?|authority)\b|\b(grants?|permissions?|authority)\b.*\b(revok\w*|overlap\w*|reconcil\w*)\b|\bmacos\b.*\bretr(y|ies)\b`)
+var permissionCleanup = regexp.MustCompile(`(?i)^(?:(?:should|can) (?:i|we) )?(?:check|review|reconcile|revoke) (?:the )?overlapping (?:publication |publish |land )?(?:permissions|grants)(?: (?:on|for) t_[0-9]+)?[?.]?$`)
+var retryCheck = regexp.MustCompile(`(?i)^(?:check (?:the )?(?:status of (?:the )?)?transient [a-z0-9_-]+(?: check)? retry|(?:(?:should|can) (?:i|we) )?retry (?:just |only |the )?(?:(?:pr|ci) [a-z0-9_-]+|[a-z0-9_-]+ (?:check|tests|job)) once when (?:runner )?capacity recovers)[?.]?$`)
+var operationalRisk = regexp.MustCompile(`(?i)\b(retr(?:y|ies|ied|ying)|rerun|revok\w*|overlapping (?:publication )?authority)\b`)
+
+func housekeeping(body string) bool {
+	body = strings.Join(strings.Fields(body), " ")
+	return permissionCleanup.MatchString(body) || (!sensitive.MatchString(body) && retryCheck.MatchString(body))
+}
 
 type question struct {
 	Result, Current                                                  bool
@@ -111,10 +118,7 @@ func reviewQuestions(ctx context.Context, db *store.Store, cfg *config.Config, s
 
 func propose(ctx context.Context, cfg *config.Config, dir string, q question, t *coord.Task) ([]byte, string, string) {
 	const unavailable = "Private review unavailable or inconclusive"
-	if ownerOperation.MatchString(q.Question) {
-		return nil, "", "Owner to reconcile permissions or check retry status without changing authority"
-	}
-	if sensitive.MatchString(q.Question) {
+	if sensitive.MatchString(q.Question) || (!q.Result && operationalRisk.MatchString(q.Question)) {
 		return nil, "", "Approval or sensitive decision requires human review"
 	}
 	skill, _, err := guide.Document(cfg, "background")
@@ -200,10 +204,15 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		reason = "Interrupted send, inspect before answering"
 	}
 	eligible := q.RequestState == "asked" && (t.State == "running" || t.State == "waiting") || q.Result && t.State == "done"
-	complete := false
+	complete, internal := false, false
 	if open && !q.Changed && !q.Attempted && q.Session == s.Session && eligible && q.Attempt == t.Attempt {
-		proposal, body, reason = propose(ctx, cfg, dir, q, t)
-		complete = q.Result && proposal != nil && body == ""
+		internal = !q.Result && housekeeping(q.Question)
+		if internal {
+			reason = "Owner to reconcile permissions or check retry status without changing authority"
+		} else {
+			proposal, body, reason = propose(ctx, cfg, dir, q, t)
+			complete = q.Result && proposal != nil && body == ""
+		}
 	}
 	if ctx.Err() != nil {
 		return
@@ -233,7 +242,7 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 		settled := task.State == "waiting" && t.State == "running" && task.Revision == t.Revision+1
 		if current != q || (!settled && (task.Revision != t.Revision || task.State != t.State)) || pending {
 			body = ""
-			complete = false
+			complete, internal = false, false
 			reason = "State changed during review"
 		}
 
@@ -313,7 +322,7 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 					choice, action = "evidence", body
 					_, err = coord.SendAtRevision(tx, mainDriver, task, body, 0, "")
 				}
-			} else if ownerOperation.MatchString(q.Question) {
+			} else if internal {
 				choice, action = "owner", "Waiting on main"
 			} else if body == "" {
 				choice, action = "surface", "Awaiting you"

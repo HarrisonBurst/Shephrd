@@ -60,7 +60,7 @@ try:
         def delegate(i):
             opts=[] if i==2 else ['--verify-evidence']
             cli('task','create','--role','driver','--repo','api','--objective','Study latency','--acceptance','Verify samples',*opts)
-            if i in (5,7):
+            if mode=='results' and i in (5,7):
                 path=home/'.fakeharness/script.json'
                 script=json.loads(path.read_text())
                 req=scalar(f"select seq from requests where task={i}")
@@ -68,6 +68,15 @@ try:
                 script[f't_{i}']=[[{'report':['result','Missing sample evidence']}, {'report':follow+['--request',str(req)]}, {'report':['note','Finished']}]]
                 path.write_text(json.dumps(script))
             cli('task','start',f't_{i}')
+        if mode=='result-routing':
+            for i in range(1,8): delegate(i)
+            wait(lambda:scalar("select count(*) from question_reviews where choice!=''")==7)
+            choices={x['task']:x['choice'] for x in cli('main','decisions')['items']}
+            assert choices=={f't_{i}':'surface' if i<=3 else 'owner' for i in range(1,8)},choices
+            assert list(db.execute("select task,json_extract(data,'$.question') from events where name='task.escalated' order by task"))==list(db.execute("select task,seq from events where task<=3 and name='task.question' order by task"))
+            assert not intercepts() and not count('message') and not count('reply')
+            assert scalar("select count(*) from grants")==0
+            sys.exit(0)
         delegate(1)
         wait(intercepts)
         if mode!='results':
