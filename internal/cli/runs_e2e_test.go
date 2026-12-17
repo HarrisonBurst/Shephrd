@@ -376,6 +376,28 @@ func TestSkillsPrintGuidanceAsConfigured(t *testing.T) {
 	}
 }
 
+func TestMainSkillBoundedInboxChecks(t *testing.T) {
+	skill := testkit.NewEnv(t).OK("skill", "main")["text"].(string)
+	if strings.Contains(skill, "Do not hold the turn open, sleep, poll the inbox") {
+		t.Fatal("unconditional sleep ban conflicts with explicit foreground checks")
+	}
+	for _, want := range []string{
+		"Only if the user explicitly requests periodic inbox checks for already authorized work",
+		"sleep between manual `shephrd inbox` checks as owner",
+		"First state the interval and cutoff",
+		"Honor tighter user limits",
+		"current interruptible turn; never detach, schedule later turns, start a watch or `inbox wait`, or inject updates",
+		"Stop at the cutoff or sooner if work settles, the user cancels, you need their input or anything is uncertain",
+		"recheck current task and request state, user intent, permissions, the exact item and revision, and prior handling including background replies",
+		"Never duplicate an action or ACK merely for reading",
+		"Periodic checks imply no approval or new authority",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("main skill missing %q", want)
+		}
+	}
+}
+
 func TestDecisionGuidanceReachesEachRole(t *testing.T) {
 	for _, tc := range []struct {
 		skill, role string
@@ -386,7 +408,7 @@ func TestDecisionGuidanceReachesEachRole(t *testing.T) {
 			"Coordinate cross-repository work",
 			"briefly confirm the handoff and promptly end the foreground turn",
 			"Waiting for inbox events is passive",
-			"Do not hold the turn open, sleep, poll the inbox or check delegated work to return a result in the same turn",
+			"For ordinary delegation or status checks, return without sleeping or polling",
 			"Do not poll sub-drivers or workers",
 			"ask the responsible sub-driver for missing evidence or follow-up",
 			"Do not repeat SSH probes, rerun tests or inspect processes and worktrees",
