@@ -49,6 +49,7 @@ func taskCreate(a *app) *cobra.Command {
 	f.StringVar(&spec.Repo, "repo", "", "repository name; required for a worker")
 	f.StringVar(&spec.Title, "title", "", "display title (default: from the objective)")
 	f.StringVar(&spec.Objective, "objective", "", "the outcome wanted, or - for stdin")
+	f.BoolVar(&spec.VerifyEvidence, "verify-evidence", false, "permit one manual Pi follow-up for existing verification evidence")
 	f.StringVar(&spec.Acceptance, "acceptance", "", "acceptance criteria, or - for stdin")
 	f.StringVar(&spec.Deliverable, "deliverable", "", "code or report for a worker, answer or report for a driver")
 	f.StringArrayVar(&spec.After, "after", nil, "a sibling task this one waits on; repeatable")
@@ -91,7 +92,7 @@ func taskCreate(a *app) *cobra.Command {
 		}
 		if err := a.gate("task.create", 0, map[string]any{
 			"caller": caller.String(), "parent": parent, "role": p.Role, "repo": p.Repo, "title": p.Title,
-			"objective": p.Objective, "deliverable": p.Deliverable, "after": spec.After, "target": resolved,
+			"verify_evidence": p.VerifyEvidence, "objective": p.Objective, "deliverable": p.Deliverable, "after": spec.After, "target": resolved,
 		}); err != nil {
 			return nil, err
 		}

@@ -56,6 +56,57 @@ try:
         return [json.loads(x)['body']['action'] for x in log.read_text().splitlines() if json.loads(x)['kind']=='intercept'] if log.exists() else []
     wait(lambda:scalar("select count(*) from events where name='plugins.changed'"))
     wait(lambda:scalar("select count(*) from plugin_cursors where plugin='macos-notify'"))
+    if mode.startswith('result'):
+        def delegate(i):
+            opts=[] if i==2 else ['--verify-evidence']
+            cli('task','create','--role','driver','--repo','api','--objective','Study latency','--acceptance','Verify samples',*opts)
+            if mode=='results' and i in (5,7):
+                path=home/'.fakeharness/script.json'
+                script=json.loads(path.read_text())
+                req=scalar(f"select seq from requests where task={i}")
+                follow=['question','Publish the latency report or keep it local?'] if i==5 else ['result','Missing sample evidence']
+                script[f't_{i}']=[[{'report':['result','Missing sample evidence']}, {'report':follow+['--request',str(req)]}, {'report':['note','Finished']}]]
+                path.write_text(json.dumps(script))
+            cli('task','start',f't_{i}')
+        if mode=='result-routing':
+            for i in range(1,8): delegate(i)
+            wait(lambda:scalar("select count(*) from question_reviews where choice!=''")==7)
+            choices={x['task']:x['choice'] for x in cli('main','decisions')['items']}
+            assert choices=={f't_{i}':'surface' if i<=3 else 'owner' for i in range(1,8)},choices
+            assert list(db.execute("select task,json_extract(data,'$.question') from events where name='task.escalated' order by task"))==list(db.execute("select task,seq from events where task<=3 and name='task.question' order by task"))
+            assert not intercepts() and not count('message') and not count('reply')
+            assert scalar("select count(*) from grants")==0
+            sys.exit(0)
+        delegate(1)
+        wait(intercepts)
+        if mode!='results':
+            if mode=='result-stop':
+                foreground('Stop latency')
+                (home/'resume').touch()
+            if mode=='result-restart':
+                os.killpg(pid,signal.SIGKILL)
+                os.close(fd)
+                os.waitpid(pid,0)
+                screen.clear()
+                pid,fd=launch()
+                wait(lambda:b'observer.ts' in screen)
+            wait(lambda:scalar("select count(*) from question_reviews where choice='owner'"))
+            assert len(intercepts())==1 and not count('message')
+            sys.exit(0)
+        wait(lambda:count('result')==2)
+        for i in range(2,10): delegate(i)
+        wait(lambda:scalar("select count(*) from question_reviews where choice!=''")==13)
+        assert [x['task'] for x in intercepts()]==['t_1','t_3']
+        assert count('message')==2 and count('reply')==0 and count('escalated')==1
+        assert all('t_999' not in x['body'] for x in intercepts())
+        assert scalar("select count(*) from inbox_items where state!='pending'")==0
+        items=cli('main','decisions')['items']
+        assert sorted(x['choice'] for x in items)==sorted(['complete']*2+['evidence']*2+['owner']*6+['surface']+['superseded']*2),items
+        question=scalar("select seq from events where task=5 and name='task.question'")
+        assert question==scalar("select json_extract(data,'$.question') from events where name='task.escalated'")
+        inbox=str(cli('inbox','--all'))
+        assert 'awaiting_you' in inbox and 'Publish the latency report or keep it local?' in inbox
+        sys.exit(0)
     wait(lambda:scalar("select count(*) from events where name='task.progress' and task!=1"))
     fire(0)
     if mode=='queued':

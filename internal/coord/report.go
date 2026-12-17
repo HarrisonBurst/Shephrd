@@ -117,6 +117,11 @@ func RecordReport(tx *store.Tx, c Caller, t *Task, r *Report) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if t.Role == "driver" && t.Driver == "driver:main" && (r.Kind == "question" || r.Kind == "result") {
+		if _, err := tx.Exec(`INSERT INTO question_reviews(event,session) SELECT ?,session FROM manual_pi WHERE state='running'`, seq); err != nil {
+			return 0, err
+		}
+	}
 	switch {
 	case r.Kind == "notify":
 		return seq, WakeOwner(tx, t, seq)
@@ -133,11 +138,6 @@ func RecordReport(tx *store.Tx, c Caller, t *Task, r *Report) (int64, error) {
 		}
 		return seq, WakeOwner(tx, t, seq)
 	case t.Role == "driver" && r.Kind == "question":
-		if t.Driver == "driver:main" {
-			if _, err := tx.Exec(`INSERT INTO question_reviews(event,session) SELECT ?,session FROM manual_pi WHERE state='running'`, seq); err != nil {
-				return 0, err
-			}
-		}
 		if _, err := tx.Exec(`UPDATE requests SET state = 'asked', result = NULL WHERE task = ? AND seq = ?`, t.ID, r.Request); err != nil {
 			return 0, err
 		}

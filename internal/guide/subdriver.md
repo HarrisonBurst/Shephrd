@@ -10,7 +10,7 @@ Every `shephrd` command prints one JSON object. Errors print `{"error": {...}}` 
 
 1. Read this brief: your open requests, new events and your last checkpoint note.
 2. Act.
-3. Notify the owner of an interim deliverable, routine choice already made or invitation for optional feedback with `shephrd report notify - [--request <seq>]` while the request stays open. Report results or required questions per request: `shephrd report result - --request <seq>`, `shephrd report question - --request <seq>`.
+3. For a genuine user decision, report a question on the same request even after a result. State the outcome and concrete alternatives in plain language without task IDs or grant mechanics. Keep permission housekeeping separate for the owner. Never bury approval requests in results. Notify the owner of an interim deliverable, routine choice already made or invitation for optional feedback with `shephrd report notify - [--request <seq>]` while the request stays open. Report results or required questions per request: `shephrd report result - --request <seq>`, `shephrd report question - --request <seq>`.
 4. End with a checkpoint note covering the plan, decisions, what you are waiting on and what comes next: `shephrd report note -`.
 5. Exit.
 
