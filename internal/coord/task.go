@@ -161,16 +161,17 @@ func OpenChildren(q Querier, id int64) (int, error) {
 }
 
 type NewTask struct {
-	Role        string
-	Repo        string
-	Title       string
-	Objective   string
-	Acceptance  string
-	Deliverable string
-	After       []string
-	Until       string
-	Request     int64
-	Target      config.Target
+	VerifyEvidence bool
+	Role           string
+	Repo           string
+	Title          string
+	Objective      string
+	Acceptance     string
+	Deliverable    string
+	After          []string
+	Until          string
+	Request        int64
+	Target         config.Target
 }
 
 type Proposal struct {
@@ -385,6 +386,17 @@ func Create(tx *store.Tx, c Caller, p *Proposal, target config.Target) (*Task, e
 	}
 	if t.Request != 0 {
 		data["request"] = t.Request
+	}
+	if p.VerifyEvidence {
+		var session string
+		var surface int64
+		if p.Role != "driver" || p.Driver != "driver:main" || p.Deliverable != "answer" || strings.TrimSpace(p.Acceptance) == "" || !c.Operator {
+			return nil, fault.New("usage", "--verify-evidence requires a local main answer driver with acceptance criteria")
+		}
+		if err := tx.QueryRow(`SELECT session,(SELECT COALESCE(max(id),0) FROM surface_inputs) FROM manual_pi WHERE state='running' AND NOT EXISTS(SELECT 1 FROM main_coordinator) AND NOT EXISTS(SELECT 1 FROM surface_inputs WHERE answered=0)`).Scan(&session, &surface); err != nil {
+			return nil, fault.New("invalid_state", "--verify-evidence requires active manual Pi without pending surface input")
+		}
+		data["verify_session"], data["verify_surface"], data["verify_after"] = session, surface, tx.Now.UnixMilli()
 	}
 	seq, err := tx.Emit("task.created", c.String(), id, 0, 0, data)
 	if err != nil {
