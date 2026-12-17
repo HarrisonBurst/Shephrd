@@ -8,7 +8,7 @@ Shephrd lets a user talk to one main driver that hands repository work, as early
 
 ## Local Pi experience
 
-The goal is one persistent session where you can delegate and keep talking or typing. [Passive notifications](systems/notifications.md#passive-pi-presentation) show counters and an F6 inbox without starting turns or adding conversation context. Ask main explicitly for results or decisions. Only the [supervised manual mode](getting-started.md#local-pi-main) combines local delegation with [private review](systems/coordination.md#private-coordination) of two routine requests. Neither viewing nor review replaces user approval.
+The goal is one persistent session where you can delegate and keep talking or typing. [Passive notifications](systems/notifications.md#passive-pi-presentation) show counters and an F6 inbox without starting turns or adding conversation context. Only an explicit add-to-chat action copies one unread update into the conversation. Ask main explicitly for results or decisions. Only the [supervised manual mode](getting-started.md#local-pi-main) combines local delegation with [private review](systems/coordination.md#private-coordination) of two routine requests. Neither viewing nor review replaces user approval.
 
 This draft does not add general background coordination, automatic main registration or a driver heartbeat, new transports or support for this experience in other harnesses.
 
