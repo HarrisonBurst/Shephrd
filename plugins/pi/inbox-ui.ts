@@ -30,10 +30,19 @@ export type Snapshot = { version: 1; working: number; running_agents?: number; i
 );
 export type Preference = "completion" | "intervention" | "background" | "updates" | "summary";
 type ReadIntent = Pick<Notice, "id" | "rev">;
-export type Helpers = Pick<typeof Tui, "truncateToWidth" | "wrapTextWithAnsi" | "matchesKey">;
+export type Helpers = Pick<typeof Tui, "visibleWidth" | "truncateToWidth" | "wrapTextWithAnsi" | "matchesKey">;
 
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 const same = (a: ReadIntent | undefined, b: Notice) => a?.id === b.id && a.rev === b.rev;
+function title(item: Notice) {
+  for (const line of item.summary.split(/\r\n?|\n/)) {
+    const lead = plain(line).trim().replace(/^(?:#{1,6}|[-*>])\s+/, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*|\x60/g, "").trim();
+    if (lead) return lead.split(/(?<=[.!?。！？])\s+|;\s+/, 1)[0];
+  }
+  return item.kind;
+}
+
 function total(n: number, incomplete: boolean) {
   if (!incomplete) return String(n);
   return n ? n + "+" : "?";
@@ -67,8 +76,8 @@ function eligible(item: Notice, preference?: Preference) {
 
 export function createInboxUI(
   ctx: Pick<ExtensionContext, "mode" | "ui">,
-  { truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
-  mark: (intent: ReadIntent) => void,
+  { visibleWidth, truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
+  mark: (intent: ReadIntent) => Promise<boolean>,
   addToChat?: (item: Notice) => string | undefined,
 ) {
   if (ctx.mode !== "tui") return;
@@ -80,6 +89,21 @@ export function createInboxUI(
   let close: (() => void) | undefined;
   let previews: Notice[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  type ReadState = { rev: string; state: "sending" | "waiting" | "failed" };
+  const reads = new Map<number, ReadState>();
+
+  async function requestRead(item: Notice) {
+    const prior = reads.get(item.id);
+    if (item.read || (prior && prior.state !== "failed")) return;
+    const pending: ReadState = { rev: item.rev, state: "sending" };
+    reads.set(item.id, pending);
+    redraw();
+    const accepted = await mark({ id: item.id, rev: item.rev }).catch(() => false);
+    if (reads.get(item.id) !== pending) return;
+    pending.state = accepted ? "waiting" : "failed";
+    redraw();
+  }
 
   const minute = setInterval(() => redraw(), 60000);
   minute.unref();
@@ -97,7 +121,7 @@ export function createInboxUI(
     const attention = `${urgent ? "URGENT · " : ""}${total(decisions.length, unknown)} awaiting you`
       + (decisions.length ? ` · oldest ${formatAge(oldest)}` : "");
     if (unlocked && previews.length) {
-      return `${urgent || decisions.length || unknown ? attention + " · " : ""}✓ ${previews.map(item => plain(item.summary)).join(" · ")}`;
+      return `${urgent || decisions.length || unknown ? attention + " · " : ""}✓ ${previews.map(item => truncateToWidth(title(item), 60)).join(" · ")}`;
     }
     const unread = items.filter(item => group(item) === "Unread").length;
     const count = total(unread, items.some(item => item.unread === undefined));
@@ -140,12 +164,15 @@ export function createInboxUI(
     snapshot = next;
 
     items = [...next.items];
+    for (const [id, pending] of reads) {
+      if (baseline || !items.some(item => item.id === id && item.rev === pending.rev && !item.read)) reads.delete(id);
+    }
     redraw();
   }
 
   async function open() {
     if (unlocked === false || disposed || !snapshot || close) return;
-    await ctx.ui.custom<void>((tui, _theme, keys, done) => {
+    await ctx.ui.custom<void>((tui, theme, keys, done) => {
       const collapsed = new Set(["Waiting on main", "Recent"]);
       type Row = Notice | string;
       let rows: Row[] = [];
@@ -153,10 +180,14 @@ export function createInboxUI(
       let displayed: Row | undefined;
       let renderedItems: Notice[] | undefined;
       let detail: Notice | undefined;
+      let top = 0;
       let offset = 0;
       let lastLine = 0;
       let warning: string | undefined;
-      const canAdd = (row: Row | undefined) => addToChat && row && typeof row !== "string" && !row.read && group(row) === "Unread";
+      const canAdd = (row: Row | undefined) => addToChat && row && typeof row !== "string" && (
+        (group(row) === "Awaiting you" && row.question !== undefined) ||
+        (!detail && !row.read && group(row) === "Unread")
+      );
       const finish = () => {
         close = undefined;
         done();
@@ -166,20 +197,45 @@ export function createInboxUI(
         invalidate() {},
         render(width) {
           if (unlocked === false || close !== finish) return [];
-          const height = Math.max(1, tui.terminal.rows - 4);
+          const framed = width >= 12 && tui.terminal.rows >= 10;
+          const height = Math.max(1, Math.min(30, tui.terminal.rows - (framed ? 10 : 4)));
+          const cells = Math.max(1, width - (framed ? 4 : 0));
           const current = detail && items.find(item => same(detail, item));
           const lines: string[] = [];
+          const label = (name: string) => name === "Unread" ? "Unread updates" : name;
+          const meta = (item: Notice) => (item.urgent ? "URGENT · " : "") +
+            (item.kind === "blocker" ? "Blocker · " : "") + context(item);
+          let heading = "Shephrd inbox";
           if (current) {
-            lines.push(`${group(current)} · ${current.urgent ? "URGENT · " : ""}${context(current)}${formatAge(age(current))}`);
-            const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
-              current.recommendation && `Recommendation: ${current.recommendation}`];
-            for (const field of body) {
-              if (field) lines.push(...wrapTextWithAnsi(plain(field), Math.max(1, width)));
+            heading = label(group(current)) + " · " + meta(current) + formatAge(age(current));
+            let lead = true;
+            function append(field?: string, label?: string) {
+              if (!field && !label) return;
+              if (lines.length) lines.push("");
+              let prefix = label ? theme.bold(label) + " " : "";
+              for (const raw of (field ?? "").split(/\r\n?|\n/)) {
+                const line = prefix + plain(raw);
+                prefix = "";
+                if (!line) lines.push("");
+                else for (const part of wrapTextWithAnsi(line, cells)) {
+                  if (lead && !label && part.trim()) {
+                    lines.push(theme.bold(part));
+                    lead = false;
+                  } else lines.push(part);
+                }
+              }
             }
+            append(current.summary);
+            append(current.detail);
+            for (const option of current.options ?? []) append(option, "Option:");
+            if (current.recommendation) append(current.recommendation, "Recommendation:");
             lastLine = Math.max(0, lines.length - height);
             offset = Math.min(offset, lastLine);
           } else {
             detail = undefined;
+            const previous = selected;
+            const index = previous ? rows.indexOf(previous) : -1;
+            const oldRows = rows;
             rows = [];
             let first: Notice | undefined;
             for (const name of ["Awaiting you", "Unread", "Waiting on main", "Recent", "Questions (routing unknown)"]) {
@@ -187,32 +243,67 @@ export function createInboxUI(
               if (!members.length) continue;
               rows.push(name);
               const hidden = collapsed.has(name);
-              lines.push(`[${hidden ? "+" : "-"}] ${name} (${members.length})`);
+              const category = name === "Awaiting you" || name === "Waiting on main" ? " · Decisions" : "";
+              lines.push(`[${hidden ? "+" : "-"}] ${label(name)} (${members.length})${category}`);
               if (hidden) continue;
               if (name === "Awaiting you" || name === "Unread") first ??= members[0];
               for (const item of members) {
                 rows.push(item);
-                const prefix = `${item.read ? "read" : item.unread === true ? "new" : "    "} ${item.urgent ? "URGENT " : ""}`;
-                lines.push(`${prefix}${formatAge(age(item))} ${context(item)}${plain(item.summary)}`);
+                const state = item.read ? "read" : item.unread === true ? "new" : "";
+                const elapsed = cells >= 32 ? formatAge(age(item)).padEnd(10) + " " : "";
+                lines.push(state.padEnd(4) + "  " + elapsed + meta(item) + truncateToWidth(title(item), 60));
               }
             }
-            const previous = selected;
-            selected = rows.find(row => typeof previous === "string" ? row === previous :
-              typeof row !== "string" && row.id === previous?.id) ?? first ?? rows[0];
-            displayed = selected;
-            renderedItems = items;
+            const find = (target?: Row) => rows.find(row => typeof target === "string" ? row === target :
+              typeof row !== "string" && row.id === target?.id);
+            selected = find(previous);
+            if (previous && typeof previous !== "string" && group(previous) === "Unread" &&
+                (!selected || typeof selected === "string" || group(selected) !== "Unread")) {
+              for (const neighbor of [oldRows[index + 1], oldRows[index - 1]]) {
+                const next = find(neighbor);
+                if (next && typeof next !== "string" && group(next) === "Unread") {
+                  selected = next;
+                  break;
+                }
+              }
+            }
+            selected ??= first ?? rows[0];
             if (!selected) {
-              offset = 0;
+              top = 0;
               lines.push("Inbox empty");
             } else {
-              const index = rows.indexOf(selected);
-              offset = Math.max(0, index + 1 - height);
-              for (let i = offset; i < lines.length; i++) lines[i] = (i === index ? "> " : "  ") + lines[i];
+              const position = rows.indexOf(selected);
+              if (index >= 0 && index >= top && index < top + height) top += position - index;
+              top = Math.max(0, Math.min(lines.length - height, position, Math.max(top, position + 1 - height)));
+              for (let i = top; i < Math.min(lines.length, top + height); i++) {
+                const line = (i === position ? "> " : "  ") + lines[i];
+                lines[i] = i === position ? theme.bold(theme.fg("accent", line)) :
+                  typeof rows[i] === "string" ? theme.bold(line) : line;
+              }
             }
           }
-          const hint = detail ? "↑↓ scroll · Esc back" : (canAdd(selected) ? "c add to chat · " : "")
-            + "↑↓ move · Enter toggle/details · r read · Esc close";
-          return [...lines.slice(offset, offset + height), warning ?? hint].map(line => truncateToWidth(line, width));
+          const start = current ? offset : top;
+          const body = lines.slice(start, start + height);
+          while (body.length < height) body.push("");
+          const target = current ?? selected;
+          displayed = target;
+          renderedItems = items;
+          const feedback = target && typeof target !== "string" && reads.get(target.id);
+          const chat = canAdd(target) ? "c add to chat · " : "";
+          const hint = current ? "↑↓ j/k scroll · Esc back" : (cells >= 74 || (!chat && cells >= 56) ? "↑↓ j/k move · Enter toggle/details · r read · Esc close" : "↑↓ j/k · Enter open · r read · Esc close");
+          const message = !feedback ? undefined : feedback.state === "failed"
+            ? "Read not confirmed · " + (current ? "Esc then " : "") + "r to retry"
+            : "Marking read…" + (feedback.state === "waiting" ? " awaiting snapshot" : "");
+          const footer = chat + (warning ?? message ?? hint);
+          if (!framed) return [...body, footer].map(line => truncateToWidth(line, cells));
+          const frame = (line: string) => {
+            const clipped = truncateToWidth(line, cells);
+            return "│ " + clipped + " ".repeat(Math.max(0, cells - visibleWidth(clipped))) + " │";
+          };
+          if (lines.length > height) heading += `   ${start + 1}-${start + height}/${lines.length}`;
+          const rule = "─".repeat(width - 2);
+          return ["╭" + rule + "╮", frame(theme.bold(heading)), "├" + rule + "┤", ...body.map(frame),
+            "├" + rule + "┤", frame(footer), "╰" + rule + "╯"];
         },
         handleInput(data) {
           if (close !== finish || unlocked === false) return;
@@ -220,8 +311,20 @@ export function createInboxUI(
           if (keys.matches(data, "tui.select.cancel")) {
             if (!detail) return finish();
             detail = undefined;
+            displayed = undefined;
+          } else if (matchesKey(data, "c") && addToChat && displayed && typeof displayed !== "string" &&
+                     renderedItems === items && canAdd(displayed)) {
+            warning = addToChat(displayed);
+            if (!warning) {
+              void requestRead(displayed);
+              finish();
+              const kind = displayed.open ? "question" : "update";
+              ctx.ui.notify(`Inbox ${kind} added to chat. Send your follow-up when ready.`);
+              return;
+            }
           } else {
-            const step = keys.matches(data, "tui.select.down") ? 1 : keys.matches(data, "tui.select.up") ? -1 : 0;
+            const step = keys.matches(data, "tui.select.down") || matchesKey(data, "j") ? 1 :
+              keys.matches(data, "tui.select.up") || matchesKey(data, "k") ? -1 : 0;
             if (detail) {
               if (step) offset = Math.min(lastLine, Math.max(0, offset + step));
             } else if (selected && renderedItems === items) {
@@ -234,21 +337,13 @@ export function createInboxUI(
                   if (!enter) return;
                   if (!collapsed.delete(selected)) collapsed.add(selected);
                   renderedItems = undefined;
-                } else if (!enter && matchesKey(data, "c") && addToChat && canAdd(selected)) {
-                  warning = addToChat(selected);
-                  if (!warning) {
-                    mark({ id: selected.id, rev: selected.rev });
-                    finish();
-                    ctx.ui.notify("Inbox update added to chat. Send your follow-up when ready.");
-                    return;
-                  }
                 } else if (enter || matchesKey(data, "r")) {
                   if (enter) {
                     detail = selected;
                     displayed = undefined;
                     offset = 0;
                   }
-                  if (!selected.read) mark({ id: selected.id, rev: selected.rev });
+                  void requestRead(selected);
                 }
               }
             }
@@ -256,7 +351,7 @@ export function createInboxUI(
           tui.requestRender();
         },
       };
-    }, { overlay: true, overlayOptions: { width: "90%" } });
+    }, { overlay: true, overlayOptions: () => ({ width: Math.min(100, Math.max(1, (process.stdout.columns ?? 80) - 6)) }) });
   }
 
   function setUnlocked(value: boolean | undefined) {
@@ -264,7 +359,10 @@ export function createInboxUI(
     unlocked = value;
     if (!unlocked) {
       clearPreview();
-      if (unlocked === false) close?.();
+      if (unlocked === false) {
+        reads.clear();
+        close?.();
+      }
       redraw();
     }
   }

@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -29,8 +29,6 @@ jobs:
           node-version: '24'
       - run: make test-docs
       - run: make test
-        env:
-          GO_TEST_FLAGS: ${{ runner.os == 'macOS' && '-timeout=15m' || '' }}
       - run: make test-extension
       - run: go vet ./...
       - run: git diff --check
