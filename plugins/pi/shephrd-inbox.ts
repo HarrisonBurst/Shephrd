@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { createShephrdInbox, type Presentation } from "./inbox-client.ts";
 import type { Preference } from "./inbox-ui.ts";
 import { cliViewer } from "./inbox-viewer.ts";
@@ -7,7 +7,7 @@ import { cliViewer } from "./inbox-viewer.ts";
 function display(pi: ExtensionAPI): Presentation {
   const preferences = new Map<number, Preference>();
   return {
-    helpers: { matchesKey, truncateToWidth, wrapTextWithAnsi },
+    helpers: { visibleWidth, matchesKey, truncateToWidth, wrapTextWithAnsi },
     preferences,
     observeUnlocked(update) {
       let expiry: ReturnType<typeof setTimeout> | undefined;

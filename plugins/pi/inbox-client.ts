@@ -209,7 +209,7 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
           return;
         }
         if (!ui) {
-          ui = createInboxUI(ctx, helpers, ({ id, rev }) => { void view.markRead(id, rev); }, addToChat);
+          ui = createInboxUI(ctx, helpers, ({ id, rev }) => view.markRead(id, rev), addToChat);
           if (!ui) return;
           ui.setUnlocked(unlocked);
         }

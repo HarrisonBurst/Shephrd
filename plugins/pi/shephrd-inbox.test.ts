@@ -43,7 +43,8 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
   const presentation = {
     helpers: {
       matchesKey: (key: string, expected: string) => key === expected,
-      truncateToWidth: (s: string) => s,
+      visibleWidth: (s: string) => s.length,
+      truncateToWidth: (s: string, width: number) => s.slice(0, width),
       wrapTextWithAnsi: (s: string) => [s],
     },
     preferences,
@@ -59,7 +60,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
       assert.equal(options.overlay, true);
       const keys = { matches: (key: string, name: string) => name === "tui.select." + key };
       return new Promise<void>(resolve => {
-        overlay = factory(tui, {}, keys, () => { overlay = undefined; resolve(); });
+        overlay = factory(tui, { fg: (_: string, s: string) => s, bold: (s: string) => s }, keys, () => { overlay = undefined; resolve(); });
       });
     },
   } });
