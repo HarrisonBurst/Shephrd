@@ -84,4 +84,10 @@ An opt-in native Claude start/resume smoke test is available with `SHEPHRD_TEST_
 
 ## Development
 
+CI runs on Ubuntu only. Before every push, run the full test suite locally on macOS against the exact commit to be pushed. Do not push unless it passes.
+
+```sh
+GOFLAGS=-p=1 GO_TEST_FLAGS='-count=1 -timeout=25m' make test
+```
+
 See [AGENTS.md](AGENTS.md) for the repository contract and the checks to run before delivery.
