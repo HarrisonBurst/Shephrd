@@ -208,16 +208,27 @@ export function createInboxUI(
           let heading = "Shephrd inbox";
           if (current) {
             heading = label(group(current)) + " · " + meta(current) + formatAge(age(current));
-            const body = [current.summary, current.detail, ...(current.options ?? []).map(option => `Option: ${option}`),
-              current.recommendation && `Recommendation: ${current.recommendation}`];
-            for (const field of body) {
-              if (!field) continue;
+            let lead = true;
+            function append(field?: string, label?: string) {
+              if (!field && !label) return;
               if (lines.length) lines.push("");
-              for (const line of field.split(/\r\n?|\n/)) {
+              let prefix = label ? theme.bold(label) + " " : "";
+              for (const raw of (field ?? "").split(/\r\n?|\n/)) {
+                const line = prefix + plain(raw);
+                prefix = "";
                 if (!line) lines.push("");
-                else lines.push(...wrapTextWithAnsi(plain(line), cells));
+                else for (const part of wrapTextWithAnsi(line, cells)) {
+                  if (lead && !label && part.trim()) {
+                    lines.push(theme.bold(part));
+                    lead = false;
+                  } else lines.push(part);
+                }
               }
             }
+            append(current.summary);
+            append(current.detail);
+            for (const option of current.options ?? []) append(option, "Option:");
+            if (current.recommendation) append(current.recommendation, "Recommendation:");
             lastLine = Math.max(0, lines.length - height);
             offset = Math.min(offset, lastLine);
           } else {

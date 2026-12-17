@@ -14,7 +14,7 @@ const approval: Notice = {
 };
 const snapshot = (...items: Notice[]) => ({ version: 1 as const, working: 3, items });
 
-function harness(receipt = async () => true) {
+function harness(receipt = async () => true, bold = (s: string) => s) {
   const marks: unknown[] = [];
   let widget: any;
   let overlay: any;
@@ -34,7 +34,7 @@ function harness(receipt = async () => true) {
         assert.equal(options.overlay, true);
         assert.equal(overlay, undefined);
         return new Promise<void>(resolve => {
-          overlay = factory(tui, { fg: (_: string, s: string) => s, bold: (s: string) => s }, keys, () => { overlay = undefined; resolve(); });
+          overlay = factory(tui, { fg: (_: string, s: string) => s, bold }, keys, () => { overlay = undefined; resolve(); });
         });
       },
     } as any,
@@ -375,6 +375,25 @@ test("failed read allows manual retry and a late receipt cannot affect a replace
   reply(true);
   await new Promise(resolve => setImmediate(resolve));
   assert.doesNotMatch(h.screen(), /Marking|confirmed/);
+  h.dispose();
+});
+
+test("detail emphasizes one literal lead line and generated labels only", () => {
+  const emphasized: string[] = [];
+  const h = harness(undefined, s => { emphasized.push(s); return s; });
+  h.replace(snapshot({ ...approval, summary: "\n## Ask 東京\n**literal**\x1b[31m" }));
+  h.open();
+  h.screen();
+  h.press("confirm");
+  emphasized.length = 0;
+  const detail = h.screen();
+  assert.match(detail, /## Ask 東京.*\*\*literal\*\*/s);
+  assert.doesNotMatch(detail, /\x1b/);
+  assert.deepEqual(emphasized.slice(0, -1), ["## Ask 東京", "Option:", "Option:", "Recommendation:"]);
+  h.replace(snapshot({ ...approval, summary: "a".repeat(150) }));
+  emphasized.length = 0;
+  h.screen(44);
+  assert.deepEqual(emphasized.filter(s => s.startsWith("a")), ["a".repeat(40)]);
   h.dispose();
 });
 
