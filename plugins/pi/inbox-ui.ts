@@ -34,8 +34,23 @@ export type Helpers = Pick<typeof Tui, "visibleWidth" | "truncateToWidth" | "wra
 
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 const same = (a: ReadIntent | undefined, b: Notice) => a?.id === b.id && a.rev === b.rev;
+
+function displayText(item: Notice, text: string) {
+  if (item.kind !== "result" || item.event !== "task.result" || item.open || item.urgent ||
+      item.question !== undefined || item.decision || item.options?.length || item.recommendation) return text;
+  return text.replace(
+    /^(\s*(?:merged|PR opened for review(?: \(not merged\))?)),? +so +(?:g_\d+ can be (?:revoked|closed)|we can (?:close|revoke) g_\d+)(?=[:.;](?:\s|$)|[ \t]*(?:[\r\n]|$))/i,
+    "$1",
+  );
+}
+
 function title(item: Notice) {
-  for (const line of item.summary.split(/\r\n?|\n/)) {
+  const summary = displayText(item, item.summary);
+  if (summary !== item.summary) {
+    const pull = summary.match(/^([^:\r\n]+): +https:\/\/github\.com\/[\w-]+\/([\w.-]+)\/pull\/(\d+)\b/);
+    if (pull) return plain(pull[1]).trim() + " · " + pull[2] + " #" + pull[3];
+  }
+  for (const line of summary.split(/\r\n?|\n/)) {
     const lead = plain(line).trim().replace(/^(?:#{1,6}|[-*>])\s+/, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\*\*|\x60/g, "").trim();
     if (lead) return lead.split(/(?<=[.!?。！？])\s+|;\s+/, 1)[0];
@@ -225,8 +240,8 @@ export function createInboxUI(
                 }
               }
             }
-            append(current.summary);
-            append(current.detail);
+            append(displayText(current, current.summary));
+            if (current.detail) append(displayText(current, current.detail));
             for (const option of current.options ?? []) append(option, "Option:");
             if (current.recommendation) append(current.recommendation, "Recommendation:");
             lastLine = Math.max(0, lines.length - height);
