@@ -292,10 +292,12 @@ func TestInboxViewer(t *testing.T) {
 	if _, err := db.Exec("UPDATE inbox_items SET state='acked' WHERE id=42"); err != nil {
 		t.Fatal(err)
 	}
+	fixture.Main = true
 	fixture.TreeCounts = &coord.TreeCounts{}
 	fixture.Items[0].Question = 107
 	fixture.Items[0].Decision = "waiting_main"
 	for i := range fixture.Items {
+		fixture.Items[i].Review = "none"
 		fixture.Items[i].Unread = new(false)
 	}
 	want, err := json.Marshal(fixture)
