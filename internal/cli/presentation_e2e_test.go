@@ -92,17 +92,8 @@ func ageRun(t *testing.T, env *testkit.Env, run map[string]any) {
 
 func TestInterruptedPresentationBeforeSupervisorIdentity(t *testing.T) {
 	env := withHerdr(t)
-	dir := filepath.Join(env.Home, ".fakeherdr")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pause := filepath.Join(dir, "pause-before-run")
-	if err := os.WriteFile(pause, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "exit-before-supervisor"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	pause := launchMarker(t, env, "pause-before-run")
+	launchMarker(t, env, "exit-before-supervisor")
 	env.OK("task", "create", "--repo", "api", "--objective", "Work")
 	cmd := exec.Command(env.Bin, "task", "start", "t_1")
 	cmd.Env = []string{"HOME=" + env.Home, "PATH=" + strings.Join(env.Path, ":") + ":" + os.Getenv("PATH"), "USER=" + os.Getenv("USER")}
@@ -115,15 +106,25 @@ func TestInterruptedPresentationBeforeSupervisorIdentity(t *testing.T) {
 			cmd.Wait()
 		}
 	}()
-	env.Eventually("the new pane to wait before supervisor exec", func() bool { return len(herdrPanes(env)) == 1 })
+	env.Eventually("pane run to pause before supervisor exec", func() bool {
+		_, err := os.Stat(pause + ".paused")
+		return err == nil
+	})
 	env.Eventually("the endpoint to be durable before supervisor exec", func() bool {
 		body, err := os.ReadFile(filepath.Join(env.Home, ".local", "share", "shephrd", "runs", "t_1", "1", "endpoint"))
 		return err == nil && len(body) > 0
 	})
-	cmd.Process.Kill()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
 	cmd.Wait()
-	os.Remove(pause)
-	env.Eventually("the shell to exit without a supervisor", func() bool { return herdrPanes(env)[0]["closed"] == true })
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	env.Eventually("the shell to exit without a supervisor", func() bool {
+		panes := herdrPanes(env)
+		return len(panes) == 1 && panes[0]["closed"] == true && panes[0]["runs"] == float64(1)
+	})
 	run := env.OK("task", "log", "t_1")["run"].(map[string]any)
 	if run["liveness"] != "starting" || run["pid"] != nil || run["endpoint"] != nil || run["exit_status"] != nil {
 		t.Fatalf("interrupted run: %v", run)
