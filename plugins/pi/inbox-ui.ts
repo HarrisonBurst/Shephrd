@@ -5,6 +5,8 @@ export type Notice = {
   id: number;
   rev: string;
   task: string;
+  title?: string;
+  review?: string;
   kind: "decision" | "result" | "update" | "blocker";
   summary: string;
   read: boolean;
@@ -24,7 +26,7 @@ export type Notice = {
   milestone?: "requested" | "completion";
 };
 
-export type Snapshot = { version: 1; working: number; running_agents?: number; items: readonly Notice[] } & (
+export type Snapshot = { main?: boolean; version: 1; working: number; running_agents?: number; items: readonly Notice[] } & (
   | { active_trees: number; unknown_trees: number }
   | { active_trees?: never; unknown_trees?: never }
 );
@@ -79,6 +81,7 @@ export function createInboxUI(
   { visibleWidth, truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
   mark: (intent: ReadIntent) => Promise<boolean>,
   addToChat?: (item: Notice) => string | undefined,
+  persistent?: { enabled(): boolean; toggle(): void },
 ) {
   if (ctx.mode !== "tui") return;
   let snapshot: Snapshot | undefined;
@@ -134,7 +137,7 @@ export function createInboxUI(
 
   ctx.ui.setWidget("shephrd-inbox", tui => {
     redraw = () => tui.requestRender();
-    return { render: width => [truncateToWidth(status(), width)], invalidate() {} };
+    return { render: width => [truncateToWidth((persistent ? `Persistent ${persistent.enabled() ? "on" : "off"} · ` : "") + status(), width)], invalidate() {} };
   });
 
   function clearPreview() {
@@ -205,7 +208,7 @@ export function createInboxUI(
           const label = (name: string) => name === "Unread" ? "Unread updates" : name;
           const meta = (item: Notice) => (item.urgent ? "URGENT · " : "") +
             (item.kind === "blocker" ? "Blocker · " : "") + context(item);
-          let heading = "Shephrd inbox";
+          let heading = "Shephrd inbox" + (persistent ? ` · p persistent ${persistent.enabled() ? "on" : "off"}` : "");
           if (current) {
             heading = label(group(current)) + " · " + meta(current) + formatAge(age(current));
             let lead = true;
@@ -312,6 +315,9 @@ export function createInboxUI(
             if (!detail) return finish();
             detail = undefined;
             displayed = undefined;
+          } else if (persistent && matchesKey(data, "p")) {
+            persistent.toggle();
+            redraw();
           } else if (matchesKey(data, "c") && addToChat && displayed && typeof displayed !== "string" &&
                      renderedItems === items && canAdd(displayed)) {
             warning = addToChat(displayed);
@@ -381,7 +387,7 @@ export function createInboxUI(
     ctx.ui.setWidget("shephrd-inbox", undefined);
   }
 
-  return { replace, reset, open, setUnlocked, dispose };
+  return { redraw: () => redraw(), replace, reset, open, setUnlocked, dispose };
 }
 
 export function registerInboxShortcut(pi: Pick<ExtensionAPI, "registerShortcut">, current: (ctx: ExtensionContext) => ReturnType<typeof createInboxUI>) {

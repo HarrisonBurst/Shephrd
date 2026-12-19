@@ -40,6 +40,10 @@ extend = "/etc/shephrd/worker-extra.md"
 
 Briefs and `shephrd skill <role>` both use the configured result, so the main driver's installed skill picks up an override the same way.
 
+## Persistent main turns
+
+Only the user toggles persistent Pi handling. Main treats a supplied automatic report as evidence, revalidates live state, handles only existing authorized work, escalates user decisions, ACKs after handling and responds briefly without IDs or report dumps. Never arm turns from a skill or infer authority from the mode.
+
 ## Optional background guidance
 
 Render `shephrd skill background` before each reasoning turn within main. This is not a new role. `[skills.background]` optionally sets exactly one of `replace` or `extend` to a Markdown path. In otherwise valid TOML, invalid background settings or unreadable or empty guidance fail background rendering only. Skip reasoning on failure; passive operations never require it. Guidance cannot change checked coordination.

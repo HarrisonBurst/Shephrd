@@ -26,6 +26,15 @@ export default function(pi) {
       if (review) {
         if (context.tools?.length || !input.includes('three timeouts') || !input.includes('Trace is optional')) throw Error('unexpected review');
         message.content[0].text = '["partial","IndependentLogCount"]';
+      } else if (request.includes("Shephrd persistent main turn")) {
+        if (!input.includes("DelegatePair")) throw Error("missing conversation");
+        const first = request.includes("QuartzPassed");
+        if (!first && !request.includes("AmberVerified")) throw Error("missing full report");
+        message.stopReason = "toolUse";
+        const command = first ? "shephrd inbox ack 1 && touch .fakeharness/next" : "shephrd inbox ack 2";
+        message.content = [{ type: "toolCall", id: first ? "first" : "second", name: "bash", arguments: { command } }];
+      } else if (last.toolCallId === "first" || last.toolCallId === "second") {
+        message.content[0].text = last.toolCallId === "first" ? "Started verification." : "Verification passed.";
       } else if (request.includes('DelegateThree')) {
         message.stopReason = 'toolUse';
         const command = "set -e; for n in 1 2 3; do shephrd task create --role driver --repo api --objective Investigate$n --acceptance 'Count timeouts. Trace is optional.'; shephrd task start t_$n; done";

@@ -8,8 +8,9 @@ import (
 )
 
 type InboxSnapshot struct {
-	Version int `json:"version"`
-	Working int `json:"working"`
+	Main    bool `json:"main,omitempty"`
+	Version int  `json:"version"`
+	Working int  `json:"working"`
 	*TreeCounts
 	Items []Notification `json:"items"`
 }
@@ -19,6 +20,8 @@ type Notification struct {
 	Rev      string `json:"rev"`
 	Kind     string `json:"kind"`
 	Task     string `json:"task"`
+	Title    string `json:"title,omitempty"`
+	Review   string `json:"review,omitempty"`
 	Summary  string `json:"summary"`
 	Read     bool   `json:"read"`
 	Pending  bool   `json:"pending"`
@@ -62,6 +65,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	)
 	SELECT working.n, COALESCE(i.id, 0), COALESCE(i.task, 0), COALESCE(i.event, 0),
 		COALESCE(i.state, ''), COALESCE(i.created_at, ''), COALESCE(i.read_rev, ''),
+		COALESCE(t.title,''), CASE WHEN e.name IN ('task.pin','task.partial') THEN 'handled' WHEN q.event IS NULL THEN 'none' WHEN q.choice='' THEN 'busy' WHEN q.choice IN ('owner','complete') THEN 'main' ELSE 'handled' END,
 		COALESCE(t.state='closed',false), COALESCE(route.seq,0), COALESCE(route.name,' '),
  COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
 		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), ''),
@@ -71,6 +75,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 	FROM working LEFT JOIN retained ON true LEFT JOIN inbox_items i ON i.id = retained.id
 	LEFT JOIN inbox_activation a ON a.driver = i.driver
 	LEFT JOIN tasks t ON t.id=i.task
+	LEFT JOIN question_reviews q ON q.event=i.event
  LEFT JOIN events e ON e.seq = i.event`+decisionJoin+`
 	LEFT JOIN events b ON e.name = 'task.state' AND b.seq = e.seq - 1 AND b.task = i.task AND b.name = 'task.blocker'
 	WHERE ?2 IS NULL OR i.id = ?2
@@ -79,18 +84,21 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		return InboxSnapshot{}, err
 	}
 	defer rows.Close()
-	view := InboxSnapshot{Version: 1, Items: []Notification{}}
+	view := InboxSnapshot{Main: driver == "driver:main", Version: 1, Items: []Notification{}}
 	for rows.Next() {
 		var item Notification
 		var task, seq int64
 		var state, readRev, action string
 		var route int64
 		var closed, afterActivation bool
-		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &closed, &route, &action, &item.Open, &item.Event, &item.Request, &item.Summary, &afterActivation); err != nil {
+		if err := rows.Scan(&view.Working, &item.ID, &task, &seq, &state, &item.Created, &readRev, &item.Title, &item.Review, &closed, &route, &action, &item.Open, &item.Event, &item.Request, &item.Summary, &afterActivation); err != nil {
 			return InboxSnapshot{}, err
 		}
 		if item.ID == 0 {
 			continue
+		}
+		if !view.Main {
+			item.Title, item.Review = "", ""
 		}
 		item.Task = TaskRef(task)
 		item.Pending = state == "pending"

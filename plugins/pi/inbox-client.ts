@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { createInboxUI, registerInboxShortcut, type Helpers, type Notice, type Preference, type Snapshot } from "./inbox-ui.ts";
 
+import { persistentInbox } from "./inbox-persistent.ts";
 import { ViewerDenied } from "./inbox-viewer.ts";
 
 const kinds = ["decision", "result", "update", "blocker"] as const;
@@ -68,6 +69,7 @@ function parseSnapshot(line: string): InboxSnapshot {
         (item.detail !== undefined && typeof item.detail !== "string") ||
         (item.urgent !== undefined && typeof item.urgent !== "boolean") ||
         (item.milestone !== undefined && !["requested", "completion"].includes(item.milestone)) ||
+        (item.title !== undefined && typeof item.title !== "string") ||
         typeof item.task !== "string" || !item.task.trim() || typeof item.summary !== "string" || typeof item.read !== "boolean") {
       throw new Error("Invalid inbox item");
     }
@@ -175,6 +177,7 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
       }
     }
 
+    let persistent: ReturnType<typeof persistentInbox> | undefined;
     let ui: ReturnType<typeof createInboxUI>;
     let unlocked: boolean | undefined;
     let unsubscribe: (() => void) | undefined;
@@ -202,6 +205,7 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
         }
       }
       function publish(view: InboxView | undefined) {
+        persistent?.replace(view);
         if (!view) {
           const previous = ui;
           ui = undefined;
@@ -209,7 +213,13 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
           return;
         }
         if (!ui) {
-          ui = createInboxUI(ctx, helpers, ({ id, rev }) => view.markRead(id, rev), addToChat);
+          ui = createInboxUI(ctx, helpers, item => {
+            persistent?.manual(item);
+            return view.markRead(item.id, item.rev);
+          }, addToChat, persistent && {
+            enabled: persistent.enabled,
+            toggle: () => toggle(ctx, !persistent?.enabled()),
+          });
           if (!ui) return;
           ui.setUnlocked(unlocked);
         }
@@ -219,6 +229,8 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
     }
 
     function shutdown() {
+      persistent?.replace();
+      persistent = undefined;
       session = undefined;
       client?.stop();
       client = undefined;
@@ -235,6 +247,9 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
       if (!id?.trim()) return;
       session = { manager, id };
       if ("presentation" in deps) {
+        if (!env.SHEPHRD_MAIN_SESSION || env.SHEPHRD_REVIEW_DIR) {
+          persistent = persistentInbox(pi, ctx, () => marked(ctx));
+        }
         const current = session;
         unsubscribe = deps.presentation.observeUnlocked(value => {
           if (session !== current || (unlocked === false && value === undefined)) return;
@@ -263,12 +278,36 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
       return "Passive inbox watch is enabled for this session.";
     }
 
+    function toggle(ctx: ExtensionContext, value: boolean) {
+      if (!persistent || !eligible(ctx)) return ctx.ui.notify(unavailable, "warning");
+      if (value) {
+        enable(ctx, true);
+        if (!client?.active()) return ctx.ui.notify(unavailable, "warning");
+      }
+      persistent.set(value);
+      ui?.redraw();
+      ctx.ui.notify("Persistent inbox handling " + (value ? "on" : "off"));
+    }
+
+    pi.on("agent_settled", (event, ctx) => {
+      if (eligible(ctx)) persistent?.settled(event.aborted);
+    });
+    pi.registerCommand("shephrd", {
+      description: "Switch persistent main inbox handling on or off",
+      async handler(args, ctx) {
+        const match = /^persistent\s+(on|off)$/.exec(args.trim());
+        if (!match) return ctx.ui.notify("Usage: /shephrd persistent on|off");
+        toggle(ctx, match[1] === "on");
+      },
+    });
+
     pi.registerCommand("shephrd-inbox", {
       description: "Switch passive inbox viewing on or off",
       async handler(args, ctx) {
         if (!session || !eligible(ctx)) return ctx.ui.notify(unavailable, "warning");
         if (args.trim() === "on") return ctx.ui.notify(enable(ctx, true));
         if (args.trim() !== "off") return ctx.ui.notify("Usage: /shephrd-inbox on|off");
+        persistent?.set(false);
         client?.stop();
         if (selection(ctx) !== false) pi.appendEntry(marker, { sessionId: session.id, enabled: false });
         ctx.ui.notify("Passive inbox switched off.");

@@ -121,7 +121,7 @@ exec "$HOME/shephrd" serve --as viewer:${id}
   const { loadExtensions } = await import(`${root}/dist/core/extensions/loader.js`);
   const { createEventBus } = await import(`${root}/dist/core/event-bus.js`);
   const { TuiAltScreen: TUI, Editor, getKeybindings } = await import(`${root}/node_modules/@earendil-works/pi-tui/dist/index.js`);
-  for (const name of ["shephrd-inbox", "inbox-client", "inbox-ui", "inbox-viewer"]) {
+  for (const name of ["shephrd-inbox", "inbox-client", "inbox-ui", "inbox-viewer", "inbox-persistent"]) {
     copyFileSync(`plugins/pi/${name}.ts`, join(home, `${name}.ts`));
   }
   const bus = createEventBus();
@@ -139,7 +139,7 @@ exec "$HOME/shephrd" serve --as viewer:${id}
   let widget: any, overlay: any;
   const ctx = {
     mode: "tui", hasUI: true,
-    sessionManager: { getSessionId: () => "test", getBranch: () => [
+    sessionManager: { getSessionId: () => "test", getEntries: () => [], getBranch: () => [
       { type: "custom", customType: "shephrd-inbox-passive", data: { enabled: true, sessionId: "test" } },
     ] },
     ui: {
@@ -147,13 +147,15 @@ exec "$HOME/shephrd" serve --as viewer:${id}
       custom(factory: Function, options: any) {
         assert.equal(options.overlay, true);
         return new Promise<void>(resolve => {
-          overlay = factory(tui, {}, getKeybindings(), () => { tui.hideOverlay(); resolve(); });
+          overlay = factory(tui, { fg: (_: string, s: string) => s, bold: (s: string) => s }, getKeybindings(), () => { tui.hideOverlay(); resolve(); });
           tui.showOverlay(overlay, options.overlayOptions);
         });
       },
     },
   };
-  const dispatch = (name: string) => extension.handlers.get(name)[0]({}, ctx);
+  const dispatch = async (name: string) => {
+    for (const handler of extension.handlers.get(name)) await handler({}, ctx);
+  };
   t.after(() => dispatch("session_shutdown"));
   process.env.PATH = path;
   await dispatch("session_start");
@@ -171,10 +173,14 @@ exec "$HOME/shephrd" serve --as viewer:${id}
   }, 100);
   t.after(() => clearInterval(streamTimer));
   const status = () => widget.render(100)[0];
-  assert.match(status(), /1 waiting on main/);
+  assert.match(status(), /Persistent off/);
   const open = () => extension.shortcuts.get("f6").handler(ctx);
   const unknown = open();
+  assert.match(overlay.render(80).join(" "), /Waiting on main/);
+  overlay.handleInput("\r");
   assert.match(overlay.render(80).join(" "), /approve/);
+  overlay.handleInput("\x1b[B");
+  overlay.render(80);
   overlay.handleInput("\r");
   assert.match(overlay.render(80).join(" "), /Esc back/);
   overlay.handleInput("\x1b");
@@ -196,8 +202,6 @@ exec "$HOME/shephrd" serve --as viewer:${id}
   await until(() => !!overlay);
   assert.match(overlay.render(80).join(" "), /completed/);
   assert.equal(sql("SELECT read_rev FROM inbox_items WHERE id=3"), "");
-  overlay.handleInput("\x1b[B");
-  overlay.render(80);
   overlay.handleInput("\x1b[B");
   overlay.render(80);
   overlay.handleInput("\r");

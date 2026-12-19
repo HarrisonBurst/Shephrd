@@ -172,6 +172,26 @@ try:
     if pi == 'manual':
         manual_workflow()
         sys.exit(0)
+    if os.environ.get('WORKFLOW') == 'persistent':
+        send(b'/shephrd persistent on\r')
+        wait(lambda: b'Persistent on' in screen)
+        send(b'/skill:shephrd DelegatePair\r')
+        wait(lambda: b'StreamingStart' in screen)
+        send(b'Draft')
+        path('.fakeharness/go').touch()
+        wait(lambda: b'1 unread' in screen)
+        assert len(path('calls').read_text().splitlines()) == 2
+        path('finish').touch()
+        wait(lambda: b'Verification passed.' in screen and not inbox())
+        db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
+        wait(lambda: db.execute("SELECT count(*) FROM inbox_items WHERE read_rev != ''").fetchone()[0] == 2)
+        assert b'QuartzPassed' not in screen and b'AmberVerified' not in screen
+        assert b'UTC' in screen and screen.index(b'Started verification.') < screen.index(b'Verification passed.')
+        assert len(path('calls').read_text().splitlines()) == 6
+        send(b'Continued')
+        wait(lambda: b'DraftContinued' in screen)
+        print('Two unattended main turns with tools, full hidden reports, compact headers, ACK then read, draft preserved')
+        sys.exit(0)
     send(b'/skill:shephrd DelegatePair\r')
     wait(lambda: b'StreamingStart' in screen)
     send(b'Draft')
