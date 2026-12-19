@@ -64,9 +64,15 @@ func main() {
 		fmt.Println(`{"result":{"panes":[]}}`)
 	case "pane run":
 		p := find(args[2])
-		for started := time.Now(); time.Since(started) < 10*time.Second; time.Sleep(25 * time.Millisecond) {
-			if _, err := os.Stat(filepath.Join(dir, "pause-before-run")); os.IsNotExist(err) {
-				break
+		pause := filepath.Join(dir, "pause-before-run")
+		if _, err := os.Stat(pause); err == nil {
+			if err := os.WriteFile(pause+".paused", nil, 0o600); err != nil {
+				panic(err)
+			}
+			for started := time.Now(); time.Since(started) < 10*time.Second; time.Sleep(25 * time.Millisecond) {
+				if _, err := os.Stat(pause); os.IsNotExist(err) {
+					break
+				}
 			}
 		}
 		if _, err := os.Stat(filepath.Join(dir, "exit-before-supervisor")); err == nil {
