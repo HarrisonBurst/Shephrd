@@ -44,12 +44,26 @@ func TestInboxViewRead(t *testing.T) {
 		t.Fatalf("view: %+v", v)
 	}
 	item := v.Items[0]
-	if !item.Pending || !item.Open || item.Read || item.Kind != "decision" || item.Summary != "Proceed?" || item.Request != req[0].Seq {
+	if !v.Main || item.Title != sub.Title || item.Review != "none" || !item.Pending || !item.Open || item.Read || item.Kind != "decision" || item.Summary != "Proceed?" || item.Request != req[0].Seq {
 		t.Fatalf("question: %+v", item)
 	}
 	other, err := InboxView(f.db, "driver:other")
-	if err != nil || other.Working != 0 || other.Items == nil || len(other.Items) != 0 {
+	if err != nil || other.Main || other.Working != 0 || other.Items == nil || len(other.Items) != 0 {
 		t.Fatalf("other: %+v %v", other, err)
+	}
+	if _, err := f.db.Exec("INSERT INTO question_reviews(event, session) VALUES (?, 'fixture')", question); err != nil {
+		t.Fatal(err)
+	}
+	for choice, want := range map[string]string{"": "busy", "owner": "main", "evidence": "handled", "advice": "handled"} {
+		if _, err := f.db.Exec("UPDATE question_reviews SET choice=? WHERE event=?", choice, question); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot(t, f.db).Items[0].Review; got != want {
+			t.Fatalf("review %q: %s", choice, got)
+		}
+	}
+	if _, err := f.db.Exec("DELETE FROM question_reviews WHERE event=?", question); err != nil {
+		t.Fatal(err)
 	}
 	mark := func(driver string) error {
 		return f.write(func(tx *store.Tx) error { return MarkInboxRead(tx, driver, item.ID, item.Rev) })

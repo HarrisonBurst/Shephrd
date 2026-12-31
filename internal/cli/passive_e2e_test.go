@@ -13,6 +13,10 @@ func TestPassivePiWorkflow(t *testing.T) {
 	testPiWorkflow(t, "passive")
 }
 
+func TestPersistentPiWorkflow(t *testing.T) {
+	testPiWorkflow(t, "persistent")
+}
+
 func TestManualPiWorkflow(t *testing.T) {
 	testPiWorkflow(t, "manual")
 }
@@ -29,6 +33,11 @@ func testPiWorkflow(t *testing.T, mode string) {
 	}
 	env, _ := withHarness(t)
 	switch mode {
+	case "persistent":
+		env.Script(map[string][][]action{
+			"t_1": {{{"wait": "go"}, {"report": []string{"result", "QuartzPassed"}}, {"report": []string{"note", "Done"}}}},
+			"t_2": {{{"wait": "next"}, {"report": []string{"result", "AmberVerified"}}, {"report": []string{"note", "Done"}}}},
+		})
 	case "passive":
 		env.Script(map[string][][]action{
 			"t_1": {{{"wait": "go"}, {"report": []string{"result", "QuartzPassed"}}, {"report": []string{"note", "Done"}}}},
