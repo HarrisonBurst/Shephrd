@@ -115,6 +115,9 @@ func runInteractive(ctx context.Context, db *store.Store, cfg *config.Config, ge
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
+	if s.manual && filepath.IsAbs(getenv("SHEPHRD_PI_PASSIVE_FILE")) && filepath.IsAbs(getenv("SHEPHRD_PI_BIN")) {
+		cmd.Env = append(cmd.Env, "SHEPHRD_PI_BIN="+self)
+	}
 	cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(self)+":"+getenv("PATH"), "SHEPHRD_CONFIG="+cfg.Path, "SHEPHRD_MAIN_SESSION="+path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.ExtraFiles = []*os.File{w}

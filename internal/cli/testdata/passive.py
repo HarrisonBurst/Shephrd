@@ -11,6 +11,10 @@ def launch():
     screen.clear()
     pid, fd = pty.fork()
     if not pid:
+        if os.environ.get('WORKFLOW') == 'watcher':
+            launcher = os.environ['SHEPHRD_PI_BIN']
+            os.environ['SHEPHRD_PI_BIN'] = str(path.cwd() / 'stale-shephrd')
+            os.execv(launcher, [launcher, 'main', 'interactive', '--manual'])
         if pi == 'manual':
             os.execvp('shephrd', ['shephrd', 'main', 'interactive', '--manual'])
         os.execv(pi, [pi, '-e', provider, '-e', entry, '--skill', 'SKILL.md', '--model', 'fixture/local', '--session', 'chat.jsonl'])
@@ -166,6 +170,12 @@ try:
     wait(lambda: b'passive.ts' in screen)
     send(b'/shephrd-inbox on\r')
     wait(lambda: b'F6 inbox' in screen)
+    if os.environ.get('WORKFLOW') == 'watcher':
+        assert len(watchers()) == 1
+        send(b'/shephrd persistent on\r')
+        wait(lambda: b'Persistent on' in screen)
+        print('Manual Pi launched the current watcher despite stale SHEPHRD_PI_BIN')
+        sys.exit(0)
     if os.environ.get('WORKFLOW') == 'tree':
         tree_workflow()
         sys.exit(0)
