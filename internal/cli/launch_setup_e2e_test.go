@@ -108,6 +108,7 @@ func TestLaunchLostSetupReplyRetainsWorkspace(t *testing.T) {
 	if _, err := os.Stat(original); err != nil {
 		t.Fatalf("old workspace was not retained: %v", err)
 	}
+	m.home.WaitState("t_1", "done")
 }
 
 const setupLaptop = "me@laptop"
