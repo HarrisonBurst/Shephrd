@@ -116,6 +116,7 @@ func TestUpdatePRRefreshesStackingReadiness(t *testing.T) {
 	if attempt["base"] != sealed {
 		t.Fatalf("queued child did not stack on the newly published seal: %v", attempt)
 	}
+	f.WaitState("t_3", "done")
 }
 
 func TestUpdatePRRefusesUnsafePreflight(t *testing.T) {

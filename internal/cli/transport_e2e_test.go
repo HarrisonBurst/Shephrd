@@ -257,4 +257,5 @@ func TestSleepingWorkerHostLeavesRunsUnknown(t *testing.T) {
 	m.home.SSHDown("me@laptop", false)
 	m.home.OK("task", "stop", "t_1")
 	m.home.OK("task", "retry", "t_1")
+	m.home.WaitState("t_1", "done")
 }
