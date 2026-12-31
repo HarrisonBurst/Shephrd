@@ -273,6 +273,29 @@ func TestStartWaitsForDependencies(t *testing.T) {
 	env.Refused("invalid_state", "task", "resume", "t_1")
 }
 
+func TestMainSkillDriverLaunch(t *testing.T) {
+	env, _ := withHarness(t)
+	skill := env.OK("skill", "main")["text"].(string)
+	env.Script(map[string][][]action{"t_1": {{{"report": []string{"result", "Verified"}}, {"report": []string{"note", "Done"}}}}})
+	env.OK("task", "create", "--role", "driver", "--repo", "api", "--objective", "Verify release", "--harness", "claude-code")
+	if task := env.Task("t_1"); task["state"] != "queued" || task["attempt"] != float64(0) {
+		t.Fatalf("unexpected launch: %v", task)
+	}
+	t.Log("created queued at attempt zero")
+	env.OK("task", "start", "t_1")
+	env.WaitState("t_1", "done")
+	for _, want := range []string{
+		"For a newly created ready driver, run `shephrd task start <task>`",
+		"confirm launch before reporting dispatched or running",
+		"waiting on dependencies", "already running", "report the launch failure",
+		"Never ACK a sibling", "without repeating effects",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("main skill missing %q", want)
+		}
+	}
+}
+
 func TestSubDriverIsReadOnlyAndDelegates(t *testing.T) {
 	env, _ := withHarness(t)
 	env.Script(map[string][][]action{

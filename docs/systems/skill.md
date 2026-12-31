@@ -40,6 +40,8 @@ extend = "/etc/shephrd/worker-extra.md"
 
 Briefs and `shephrd skill <role>` both use the configured result, so the main driver's installed skill picks up an override the same way.
 
+Main must explicitly start each newly created ready driver and verify launch before calling it dispatched or running. Creation alone can leave a queued task at attempt zero. Report dependency waits and launch failures accurately; do not restart a running driver.
+
 ## Persistent main turns
 
 Only the user toggles persistent Pi handling. Main treats a supplied automatic report as evidence, revalidates live state, handles only existing authorized work, escalates user decisions, ACKs after handling and responds briefly without IDs or report dumps. Never arm turns from a skill or infer authority from the mode.

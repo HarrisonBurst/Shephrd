@@ -290,6 +290,16 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
       ctx.ui.notify("Persistent inbox handling " + persistent.status());
     }
 
+    pi.on("tool_call", event => {
+      if (event.toolName === "bash" && typeof event.input.command === "string") {
+        return persistent?.guard(event.input.command, event.toolCallId);
+      }
+    });
+    pi.on("tool_result", event => {
+      if (event.toolName === "bash") {
+        persistent?.receipt(event.toolCallId, event.isError ? "" : event.content.map(c => c.type === "text" ? c.text : "").join(""));
+      }
+    });
     pi.on("agent_settled", (event, ctx) => {
       if (eligible(ctx)) persistent?.settled(event.aborted);
     });

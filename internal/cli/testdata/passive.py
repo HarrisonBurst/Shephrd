@@ -192,6 +192,8 @@ try:
         wait(lambda: b'1 unread' in screen)
         assert len(path('calls').read_text().splitlines()) == 2
         path('finish').touch()
+        wait(lambda: b'Started verification.' in screen)
+        path('.fakeharness/next').touch()
         wait(lambda: b'Verification passed.' in screen and not inbox())
         db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
         wait(lambda: db.execute("SELECT count(*) FROM inbox_items WHERE read_rev != ''").fetchone()[0] == 2)
