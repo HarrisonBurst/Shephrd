@@ -92,6 +92,35 @@ test("rows and details omit task labels but retain context and authored referenc
   assert.doesNotMatch(h.screen(), /t_458/);
 });
 
+test("routine closure disappears from rows and details without losing warnings", t => {
+  const h = harness();
+  t.after(h.dispose);
+  h.replace(snapshot({ ...result, summary: "Merged so we can close g_3458", detail: "Warning: do not revoke g_12." }));
+  h.open();
+  assert.match(h.screen(), /Merged +│/);
+  h.press("confirm");
+  assert.match(h.screen(), /Merged +│.*Warning: do not revoke g_12/s);
+});
+
+test("leave conditions, questions and choices intact", t => {
+  const summary = "Merged so we can close g_3458";
+  for (const item of [
+    { ...result, summary: summary + " if tests pass." },
+    { ...result, summary: summary + "?" },
+    { ...result, summary, urgent: true },
+    { ...result, summary, options: ["Revoke", "Keep"] },
+    { ...approval, summary },
+  ]) {
+    const h = harness();
+    t.after(h.dispose);
+    h.replace(snapshot(Object.freeze(item)));
+    h.open();
+    assert.ok(h.screen().includes(item.summary));
+    h.press("confirm");
+    assert.ok(h.screen().includes(item.summary));
+  }
+});
+
 test("completion while typing/streaming replaces one line only, without replay, digest or model", t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-12T12:12:00Z") });
   const h = harness();
