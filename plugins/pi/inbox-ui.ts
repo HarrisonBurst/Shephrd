@@ -96,7 +96,7 @@ export function createInboxUI(
   { visibleWidth, truncateToWidth, wrapTextWithAnsi, matchesKey }: Helpers,
   mark: (intent: ReadIntent) => Promise<boolean>,
   addToChat?: (item: Notice) => string | undefined,
-  persistent?: { enabled(): boolean; toggle(): void },
+  persistent?: { status(): string; toggle(): void },
 ) {
   if (ctx.mode !== "tui") return;
   let snapshot: Snapshot | undefined;
@@ -152,7 +152,7 @@ export function createInboxUI(
 
   ctx.ui.setWidget("shephrd-inbox", tui => {
     redraw = () => tui.requestRender();
-    return { render: width => [truncateToWidth((persistent ? `Persistent ${persistent.enabled() ? "on" : "off"} · ` : "") + status(), width)], invalidate() {} };
+    return { render: width => [truncateToWidth((persistent ? `Persistent ${persistent.status()} · ` : "") + status(), width)], invalidate() {} };
   });
 
   function clearPreview() {
@@ -223,7 +223,7 @@ export function createInboxUI(
           const label = (name: string) => name === "Unread" ? "Unread updates" : name;
           const meta = (item: Notice) => (item.urgent ? "URGENT · " : "") +
             (item.kind === "blocker" ? "Blocker · " : "") + context(item);
-          let heading = "Shephrd inbox" + (persistent ? ` · p persistent ${persistent.enabled() ? "on" : "off"}` : "");
+          let heading = "Shephrd inbox" + (persistent ? ` · p persistent ${persistent.status()}` : "");
           if (current) {
             heading = label(group(current)) + " · " + meta(current) + formatAge(age(current));
             let lead = true;

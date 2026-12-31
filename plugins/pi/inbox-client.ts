@@ -217,7 +217,7 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
             persistent?.manual(item);
             return view.markRead(item.id, item.rev);
           }, addToChat, persistent && {
-            enabled: persistent.enabled,
+            status: persistent.status,
             toggle: () => toggle(ctx, !persistent?.enabled()),
           });
           if (!ui) return;
@@ -286,7 +286,8 @@ export function createShephrdInbox(deps?: Dependencies | Integrated) {
       }
       persistent.set(value);
       ui?.redraw();
-      ctx.ui.notify("Persistent inbox handling " + (value ? "on" : "off"));
+      if (persistent.status() === "paused") return persistent.warn();
+      ctx.ui.notify("Persistent inbox handling " + persistent.status());
     }
 
     pi.on("agent_settled", (event, ctx) => {

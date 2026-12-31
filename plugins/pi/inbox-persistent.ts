@@ -30,6 +30,7 @@ export function persistentInbox(pi: ExtensionAPI, ctx: ExtensionContext, current
   }
 
   let live: InboxView | undefined;
+  let incompatible = false;
   let active: Notice | undefined;
   const completed = new Map<number, string>();
   let scheduled = false;
@@ -84,12 +85,24 @@ export function persistentInbox(pi: ExtensionAPI, ctx: ExtensionContext, current
   }
 
   function replace(view?: InboxView) {
-    live = view?.snapshot.main === true ? view : undefined;
+    const paused = incompatible;
+    incompatible = !!view && (view.snapshot.main !== true || view.snapshot.items.some(item =>
+      !["none", "busy", "handled", "main"].includes(item.review ?? "")));
+    if (enabled && incompatible && !paused) warn();
+    live = incompatible ? undefined : view;
     if (!live) {
       active = undefined;
       completed.clear();
     }
     advance();
+  }
+
+  function warn() {
+    ctx.ui.notify("Persistent paused: incompatible inbox. Check watcher version and main viewer scope. F6 still works.", "warning");
+  }
+
+  function status() {
+    return !enabled ? "off" : incompatible ? "paused" : live ? "on" : "waiting";
   }
 
   function set(value: boolean) {
@@ -101,5 +114,5 @@ export function persistentInbox(pi: ExtensionAPI, ctx: ExtensionContext, current
     advance();
   }
 
-  return { enabled: () => enabled, set, settled, replace, manual: (item: Pick<Notice, "id" | "rev">) => claimed.add(key(item)) };
+  return { enabled: () => enabled, status, warn, set, settled, replace, manual: (item: Pick<Notice, "id" | "rev">) => claimed.add(key(item)) };
 }

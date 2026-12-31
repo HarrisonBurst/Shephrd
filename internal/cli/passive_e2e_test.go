@@ -17,6 +17,10 @@ func TestPersistentPiWorkflow(t *testing.T) {
 	testPiWorkflow(t, "persistent")
 }
 
+func TestManualPiWatcher(t *testing.T) {
+	testPiWorkflow(t, "watcher")
+}
+
 func TestManualPiWorkflow(t *testing.T) {
 	testPiWorkflow(t, "manual")
 }
@@ -26,7 +30,7 @@ func TestPiTreeActivity(t *testing.T) {
 }
 
 func testPiWorkflow(t *testing.T, mode string) {
-	manual := mode == "manual"
+	manual := mode == "manual" || mode == "watcher"
 	pi := os.Getenv("SHEPHRD_TEST_PI")
 	if !filepath.IsAbs(pi) {
 		t.Skip("set SHEPHRD_TEST_PI")
@@ -43,6 +47,8 @@ func testPiWorkflow(t *testing.T, mode string) {
 			"t_1": {{{"wait": "go"}, {"report": []string{"result", "QuartzPassed"}}, {"report": []string{"note", "Done"}}}},
 			"t_2": {{{"wait": "go"}, {"report": []string{"question", "ApproveAmber?"}}, {"report": []string{"note", "Waiting"}}}},
 		})
+	case "watcher":
+		env.AppendConfig("[main_pi]\nmodel = \"fixture/local\"")
 	case "manual":
 		env.AppendConfig("[main_pi]\nmodel = \"fixture/local\"")
 		env.Script(map[string][][]action{
