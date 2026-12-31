@@ -31,7 +31,7 @@ export default function(pi) {
         const first = request.includes("QuartzPassed");
         if (!first && !request.includes("AmberVerified")) throw Error("missing full report");
         message.stopReason = "toolUse";
-        const command = first ? "shephrd inbox ack 1 && touch .fakeharness/next" : "shephrd inbox ack 2";
+        const command = first ? "shephrd inbox ack 1" : "shephrd inbox ack 2";
         message.content = [{ type: "toolCall", id: first ? "first" : "second", name: "bash", arguments: { command } }];
       } else if (last.toolCallId === "first" || last.toolCallId === "second") {
         message.content[0].text = last.toolCallId === "first" ? "Started verification." : "Verification passed.";

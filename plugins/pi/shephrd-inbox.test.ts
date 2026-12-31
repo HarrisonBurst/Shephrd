@@ -23,6 +23,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
       getLeafId: () => entries.length, getLeafEntry: () => entries.at(-1) },
   };
   const streams: Array<{ lines: Readable; signal: AbortSignal }> = [];
+  const warnings: string[] = [];
   const marks: unknown[] = [];
   const views: Array<InboxView | undefined> = [];
   const viewer = {
@@ -55,7 +56,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
     },
   };
   Object.assign(ctx, { ui: {
-    notify() {},
+    notify(message: string, level: string) { if (level === "warning") warnings.push(message); },
     setWidget(_: string, factory: any) { widget = factory?.(tui); },
     custom(factory: any, options: any) {
       assert.equal(options.overlay, true);
@@ -92,7 +93,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
     streams[index].lines.push(JSON.stringify(value));
     await setImmediate();
   };
-  return { tools, persistent, command, ctx, entries, handlers, viewer, streams, marks, views, tool, start, stop, arm, send,
+  return { warnings, tools, persistent, command, ctx, entries, handlers, viewer, streams, marks, views, tool, start, stop, arm, send,
     locks, preferences, draft, focus: () => overlay ?? draft, open: (context = ctx) => void shortcut(context),
     unlock: (value = true) => locks.forEach(fn => fn(value)), status: () => widget?.render(120)[0],
     press: (key: string) => overlay.handleInput(key), list: (width = 120) => overlay.render(width).join("\n"),
@@ -134,6 +135,70 @@ test("incompatible snapshots pause persistence but keep passive viewing and opt-
   h.stop();
 });
 
+function ackResult(h: ReturnType<typeof harness>, target: typeof backlog, error = false) {
+  const output = { id: target.id, task: target.task, state: "acked", acked_by: "driver:main",
+    event: { name: target.event, seq: Number(target.rev.slice(1)), data: { request: target.request } } };
+  h.handlers.tool_result({ toolName: "bash", toolCallId: "ack", isError: error,
+    content: [{ type: "text", text: JSON.stringify(output) }] }, h.ctx);
+}
+
+test("Persistent targets the dispatched request, not its busy sibling", async () => {
+  const h = harness({}, true, true);
+  h.start();
+  await h.arm();
+  const busy = { ...backlog, id: 4447, rev: "r124363", request: 31, review: "busy", summary: "Diagnostic" };
+  const target = { ...backlog, id: 4448, rev: "r124366", request: 32, summary: "Reconcile PR" };
+  await h.send(mainView(target, busy));
+  await h.persistent("persistent on", h.ctx);
+  await setImmediate();
+  const turn = h.entries.at(-1) as any;
+  assert.ok(turn.content.includes(target.summary));
+  const call = (id: number) => h.handlers.tool_call?.({ toolName: "bash", toolCallId: "ack", input: { command: "shephrd inbox ack " + id } }, h.ctx);
+  assert.equal(call(4447)?.block, true);
+  assert.match(turn.content, /shephrd inbox ack 4448/);
+  assert.equal(call(4448), undefined);
+  ackResult(h, target);
+  await h.send(mainView({ ...target, pending: false }, busy));
+  assert.equal(h.marks.length, 0);
+  h.entries.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Reconciled." }] });
+  h.handlers.agent_settled({ aborted: false }, h.ctx);
+  assert.equal(h.marks.length, 1);
+  assert.equal((h.marks[0] as any).id, 4448);
+  assert.equal((h.marks[0] as any).rev, "r124366");
+  assert.deepEqual(h.warnings, []);
+  h.stop();
+});
+
+for (const scenario of ["missing", "wrong request", "wrong revision", "failed", "aborted", "stale"]) {
+  test("Persistent ACK reconciliation without replay: " + scenario, async () => {
+    const h = harness({}, true, true);
+    h.start();
+    await h.arm();
+    await h.send(mainView(backlog));
+    await h.persistent("persistent on", h.ctx);
+    await setImmediate();
+    if (scenario === "stale") await h.send(mainView({ ...backlog, request: 77 }));
+    if (scenario !== "missing") {
+      const result = h.handlers.tool_call({ toolName: "bash", toolCallId: "ack", input: { command: "shephrd inbox ack 1" } }, h.ctx);
+      if (scenario === "stale") assert.equal(result.block, true);
+      else ackResult(h, scenario === "wrong request" ? { ...backlog, request: 77 } :
+        scenario === "wrong revision" ? { ...backlog, rev: "r5" } : backlog, scenario === "failed");
+    }
+    h.entries.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] });
+    h.handlers.agent_settled({ aborted: scenario === "aborted" }, h.ctx);
+    assert.match(h.warnings.at(-1)!, /item 1.*Do not replay/);
+    await h.send(mainView(backlog));
+    await h.send(mainView({ ...backlog, pending: false, unread: true }));
+    assert.equal(h.marks.length, 0);
+    assert.equal(h.views.length, 1);
+    h.open();
+    h.list();
+    h.press("r");
+    assert.equal(h.marks.length, 1);
+    h.stop();
+  });
+}
+
 test("operator p includes backlog, honors user queue, review ownership, ACK and successful settlement", async () => {
   const h = harness({}, true, true);
   h.start();
@@ -162,6 +227,8 @@ test("operator p includes backlog, honors user queue, review ownership, ACK and 
   await h.send(mainView(...items));
   assert.equal(h.marks.length, 0);
   assert.equal(h.views.length, 1);
+  h.handlers.tool_call({ toolName: "bash", toolCallId: "ack", input: { command: "shephrd inbox ack 1" } }, h.ctx);
+  ackResult(h, backlog);
   h.entries.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Tests passed." }] });
   settle();
   assert.equal(h.marks.length, 0);
@@ -452,7 +519,7 @@ test("opted-in streaming TUI uses policy, preserves draft and keeps notification
   assert.deepEqual(h.entries, [marker]);
   assert.deepEqual(h.views, []);
   assert.deepEqual(h.marks, []);
-  assert.deepEqual(Object.keys(h.handlers).sort(), ["agent_settled", "session_shutdown", "session_start", "session_tree"]);
+  assert.deepEqual(Object.keys(h.handlers).sort(), ["agent_settled", "session_shutdown", "session_start", "session_tree", "tool_call", "tool_result"]);
   h.stop();
   assert.equal(h.locks.size, 0);
 });
@@ -595,7 +662,7 @@ test("passive snapshots replace all state without messages, context hooks or rec
   await h.arm();
   assert.match(await h.arm(), /already/);
   assert.equal(h.streams.length, 1);
-  assert.deepEqual(Object.keys(h.handlers).sort(), ["agent_settled", "session_shutdown", "session_start", "session_tree"]);
+  assert.deepEqual(Object.keys(h.handlers).sort(), ["agent_settled", "session_shutdown", "session_start", "session_tree", "tool_call", "tool_result"]);
   await h.send(snapshot);
   await h.send(empty);
   assert.deepEqual(h.views.map(v => v?.snapshot), [snapshot, empty]);
