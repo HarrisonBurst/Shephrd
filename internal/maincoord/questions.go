@@ -37,7 +37,7 @@ func housekeeping(body string) bool {
 }
 
 type question struct {
-	Result, Current                                                  bool
+	Result, Current, RunExited                                       bool
 	VerifyAfter                                                      int64
 	Changed, Attempted                                               bool
 	Event, Request, Task, Attempt, Latest, Surface                   int64
@@ -54,7 +54,7 @@ func loadQuestion(tx *store.Tx, event int64) (question, error) {
  COALESCE((SELECT json_extract(data,'$.body') FROM events WHERE task=e.task AND run=e.run AND name='task.progress' AND seq<e.seq ORDER BY seq DESC LIMIT 1),''),
  (SELECT json_group_array(json_object('task',id,'state',state,'title',title,'revision',revision,'progress',(SELECT json_extract(w.data,'$.body') FROM events w WHERE w.task=tasks.id AND w.name='task.progress' ORDER BY w.seq DESC LIMIT 1))) FROM tasks WHERE parent=e.task AND request=r.seq),r.state,
  EXISTS(SELECT 1 FROM events d WHERE d.task=e.task AND d.seq>e.seq AND d.name='task.message'),p.attempted,
- e.name='task.result',COALESCE(r.result=e.seq AND r.state='answered',false),
+ e.name='task.result',EXISTS(SELECT 1 FROM runs WHERE id=e.run AND task=e.task AND attempt=e.attempt AND liveness='exited'),COALESCE(r.result=e.seq AND r.state='answered',false),
  CASE WHEN e.name='task.result' AND i.name='task.created' AND i.caller='driver:main' AND i.task=e.task
  AND json_extract(i.data,'$.verify_session')=p.session
  AND json_extract(i.data,'$.verify_surface')=(SELECT COALESCE(MAX(id),0) FROM surface_inputs)
@@ -66,7 +66,7 @@ func loadQuestion(tx *store.Tx, event int64) (question, error) {
  AND NOT EXISTS(SELECT 1 FROM events WHERE task=e.task AND seq!=e.seq AND (name IN ('task.adopted','task.question','task.reply','task.message','task.result','task.pin_answer','task.partial_answer','dependency.changed') OR (name='task.state' AND json_extract(data,'$.to')='held')))
  THEN json_extract(i.data,'$.verify_after') ELSE 0 END
  FROM question_reviews p JOIN events e ON e.seq=p.event JOIN requests r ON r.task=e.task AND r.seq=json_extract(e.data,'$.request') JOIN events i ON i.seq=r.seq
- WHERE p.choice='' AND p.event=?`, event).Scan(&q.Event, &q.Request, &q.Task, &q.Attempt, &q.Latest, &q.Surface, &q.Session, &q.Question, &q.Instruction, &q.Evidence, &q.Children, &q.RequestState, &q.Changed, &q.Attempted, &q.Result, &q.Current, &q.VerifyAfter)
+ WHERE p.choice='' AND p.event=?`, event).Scan(&q.Event, &q.Request, &q.Task, &q.Attempt, &q.Latest, &q.Surface, &q.Session, &q.Question, &q.Instruction, &q.Evidence, &q.Children, &q.RequestState, &q.Changed, &q.Attempted, &q.Result, &q.RunExited, &q.Current, &q.VerifyAfter)
 	return q, err
 }
 
@@ -109,7 +109,7 @@ func reviewQuestions(ctx context.Context, db *store.Store, cfg *config.Config, s
 		if err != nil {
 			continue
 		}
-		if q.Result && open && !q.Changed && task.State == "running" && q.Session == s.Session && !q.Attempted {
+		if q.Result && open && !q.Changed && !q.RunExited && task.State != "closed" {
 			continue
 		}
 		reviewQuestion(ctx, db, cfg, s, child, dir, q, task, open)
@@ -203,7 +203,11 @@ func reviewQuestion(ctx context.Context, db *store.Store, cfg *config.Config, s 
 	if q.Attempted {
 		reason = "Interrupted send, inspect before answering"
 	}
-	eligible := q.RequestState == "asked" && (t.State == "running" || t.State == "waiting") || q.Result && t.State == "done"
+	active := t.State == "running" || t.State == "waiting"
+	eligible := q.RequestState == "asked" && active
+	if q.Result {
+		eligible = q.RunExited && (active || t.State == "done")
+	}
 	complete, internal := false, false
 	if open && !q.Changed && !q.Attempted && q.Session == s.Session && eligible && q.Attempt == t.Attempt {
 		internal = !q.Result && housekeeping(q.Question)

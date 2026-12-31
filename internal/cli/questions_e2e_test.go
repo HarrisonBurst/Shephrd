@@ -16,7 +16,7 @@ func TestEverydayPi(t *testing.T) {
 	if !filepath.IsAbs(pi) {
 		t.Skip("set SHEPHRD_TEST_PI")
 	}
-	for _, mode := range []string{"results", "result-routing", "result-stop", "result-veto", "result-restart", "ordinary", "veto", "race", "input", "stop", "changed", "queued", "compact"} {
+	for _, mode := range []string{"results", "result-reuse", "result-reuse-restart", "result-routing", "result-stop", "result-veto", "result-restart", "ordinary", "veto", "race", "input", "stop", "changed", "queued", "compact"} {
 		t.Run(mode, func(t *testing.T) {
 			env, _ := withHarness(t)
 			pkg := t.TempDir()
