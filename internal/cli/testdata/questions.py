@@ -68,6 +68,45 @@ try:
                 script[f't_{i}']=[[{'report':['result','Missing sample evidence']}, {'report':follow+['--request',str(req)]}, {'report':['note','Finished']}]]
                 path.write_text(json.dumps(script))
             cli('task','start',f't_{i}')
+        if mode.startswith('result-reuse'):
+            viewer=str(home/'viewer')
+            cli('inbox','viewer','issue','local',viewer)
+            def items():
+                return json.loads(subprocess.check_output([binary,'inbox','view'],env=dict(os.environ,SHEPHRD_VIEWER_FILE=viewer)))['items']
+            cli('task','create','--role','driver','--repo','api','--objective','Study latency')
+            for label in ('East','West'):
+                cli('task','send','t_1','Verify '+label)
+            requests=list(db.execute('select seq from requests order by seq'))
+            assert len(requests)==3
+            steps=[{'report':['result','Verified '+label,'--request',str(req)]} for label,(req,) in zip(('East','West'),requests[1:])]
+            steps.extend([{'wait':'exit'},{'report':['note','Finished samples']}])
+            (home/'.fakeharness/script.json').write_text(json.dumps({'t_1':[steps]}))
+            cli('task','start','t_1')
+            wait(lambda:count('result')==2)
+            restart=mode=='result-reuse-restart'
+            if restart:
+                os.killpg(pid,signal.SIGKILL)
+                os.close(fd)
+                os.waitpid(pid,0)
+                screen.clear()
+                pid,fd=launch()
+                wait(lambda:b'observer.ts' in screen)
+            time.sleep(1)
+            assert [x['review'] for x in items()]==['busy','busy'],items()
+            assert not any(x.get('privateCall') for x in calls())
+            fire('exit')
+            wait(lambda:scalar("select count(*) from runs where liveness='exited'"))
+            assert scalar('select state from tasks')=='running'
+            assert list(db.execute('select state from requests order by seq'))==[('open',),('answered',),('answered',)]
+            choice='owner' if restart else 'complete'
+            wait(lambda:scalar(f"select count(*) from question_reviews where choice='{choice}'")==2)
+            ready=items()
+            assert [x['review'] for x in ready]==['main','main'],ready
+            assert all(x['pending'] and x['unread'] and not x['read'] for x in ready)
+            assert len(cli('main','decisions')['items'])==2
+            assert sum(bool(x.get('privateCall')) for x in calls())==(0 if restart else 2)
+            assert count('message')==2 and not count('escalated')
+            sys.exit(0)
         if mode=='result-routing':
             for i in range(1,8): delegate(i)
             wait(lambda:scalar("select count(*) from question_reviews where choice!=''")==7)
