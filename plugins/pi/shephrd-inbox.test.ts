@@ -95,7 +95,7 @@ function harness(env: Record<string, string> = {}, wired = true, integrated = fa
   return { tools, persistent, command, ctx, entries, handlers, viewer, streams, marks, views, tool, start, stop, arm, send,
     locks, preferences, draft, focus: () => overlay ?? draft, open: (context = ctx) => void shortcut(context),
     unlock: (value = true) => locks.forEach(fn => fn(value)), status: () => widget?.render(120)[0],
-    press: (key: string) => overlay.handleInput(key), list: () => overlay.render(120).join("\n"),
+    press: (key: string) => overlay.handleInput(key), list: (width = 120) => overlay.render(width).join("\n"),
   };
 }
 
@@ -190,6 +190,26 @@ test("persistent scope, interruption, manual reads, off and resume without repla
 });
 
 const completion = { ...item, question: undefined, decision: undefined, unread: true, id: 7, open: false, kind: "result", event: "task.result", milestone: "completion", summary: "Done" };
+
+test("p hint fits alongside list and detail controls at typical overlay widths", async () => {
+  const h = harness({}, true, true);
+  h.start();
+  await h.arm();
+  await h.send(mainView({ ...item, read: true, unread: false }));
+  h.open();
+  for (const detail of [false, true]) {
+    if (detail) h.press("confirm");
+    for (const width of [74, 94, 100]) {
+      const lines = h.list(width).split("\n");
+      assert.ok(lines.every(line => line.length === width));
+      const footer = lines.slice(lines.findLastIndex(line => line.startsWith("├")) + 1).join("\n");
+      assert.match(footer, /p to toggle persistence/);
+      assert.match(footer, /c add to chat/);
+      assert.match(footer, detail ? /scroll · Esc back/ : /Enter .* · r read · Esc close/);
+    }
+  }
+  h.stop();
+});
 
 test("Pi omits routine cleanup in existing and incoming results", async () => {
   const h = harness({}, true, true);
