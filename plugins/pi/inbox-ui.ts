@@ -312,8 +312,14 @@ export function createInboxUI(
           const message = !feedback ? undefined : feedback.state === "failed"
             ? "Read not confirmed · " + (current ? "Esc then " : "") + "r to retry"
             : "Marking read…" + (feedback.state === "waiting" ? " awaiting snapshot" : "");
-          const footer = chat + (warning ?? message ?? hint);
-          if (!framed) return [...body, footer].map(line => truncateToWidth(line, cells));
+          const footer = [chat + (warning ?? message ?? hint)];
+          if (persistent) {
+            const toggle = "p to toggle persistence";
+            const combined = footer[0] + " · " + toggle;
+            if (visibleWidth(combined) <= cells) footer[0] = combined;
+            else footer.push(toggle);
+          }
+          if (!framed) return [...body, ...footer].map(line => truncateToWidth(line, cells));
           const frame = (line: string) => {
             const clipped = truncateToWidth(line, cells);
             return "│ " + clipped + " ".repeat(Math.max(0, cells - visibleWidth(clipped))) + " │";
@@ -321,7 +327,7 @@ export function createInboxUI(
           if (lines.length > height) heading += `   ${start + 1}-${start + height}/${lines.length}`;
           const rule = "─".repeat(width - 2);
           return ["╭" + rule + "╮", frame(theme.bold(heading)), "├" + rule + "┤", ...body.map(frame),
-            "├" + rule + "┤", frame(footer), "╰" + rule + "╯"];
+            "├" + rule + "┤", ...footer.map(frame), "╰" + rule + "╯"];
         },
         handleInput(data) {
           if (close !== finish || unlocked === false) return;
