@@ -69,9 +69,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 		COALESCE(t.state='closed',false), COALESCE(route.seq,0), COALESCE(route.name,' '),
  COALESCE(i.id IN decisions, false), COALESCE(e.name, ''), COALESCE(json_extract(e.data, '$.request'), 0),
 		COALESCE(json_extract(b.data, '$.body'), json_extract(e.data, '$.body'), json_extract(e.data, '$.reason'), ''),
-		COALESCE((CASE WHEN e.name = 'task.question' THEN (
-			SELECT MIN(seq) FROM events WHERE task = i.task AND name = 'task.reply' AND json_extract(data, '$.reply_to') = i.event
-		) ELSE i.event END) > a.after_seq, false)
+		COALESCE(i.event > a.after_seq, false)
 	FROM working LEFT JOIN retained ON true LEFT JOIN inbox_items i ON i.id = retained.id
 	LEFT JOIN inbox_activation a ON a.driver = i.driver
 	LEFT JOIN tasks t ON t.id=i.task
@@ -119,7 +117,7 @@ func inboxView(q Querier, driver string, id *int64) (InboxSnapshot, error) {
 			item.Summary = item.Event + ": " + item.Task
 		}
 		item.Read = readRev == item.Rev
-		item.Unread = new(afterActivation && !item.Read && !item.Open && item.Event != "task.progress" && item.Event != "task.note")
+		item.Unread = new(afterActivation && !item.Read && item.Kind != "decision" && item.Event != "task.progress" && item.Event != "task.note")
 		view.Items = append(view.Items, item)
 	}
 	return view, rows.Err()

@@ -156,6 +156,7 @@ test("Persistent targets the dispatched request, not its busy sibling", async ()
   const call = (id: number) => h.handlers.tool_call?.({ toolName: "bash", toolCallId: "ack", input: { command: "shephrd inbox ack " + id } }, h.ctx);
   assert.equal(call(4447)?.block, true);
   assert.match(turn.content, /shephrd inbox ack 4448/);
+  h.entries.push({ role: "user", content: "New request" });
   assert.equal(call(4448), undefined);
   ackResult(h, target);
   await h.send(mainView({ ...target, pending: false }, busy));
@@ -169,7 +170,7 @@ test("Persistent targets the dispatched request, not its busy sibling", async ()
   h.stop();
 });
 
-for (const scenario of ["missing", "wrong request", "wrong revision", "failed", "aborted", "stale"]) {
+for (const scenario of ["missing", "wrong request", "wrong revision", "failed", "aborted", "stale", "error before input"]) {
   test("Persistent ACK reconciliation without replay: " + scenario, async () => {
     const h = harness({}, true, true);
     h.start();
@@ -184,6 +185,8 @@ for (const scenario of ["missing", "wrong request", "wrong revision", "failed", 
       else ackResult(h, scenario === "wrong request" ? { ...backlog, request: 77 } :
         scenario === "wrong revision" ? { ...backlog, rev: "r5" } : backlog, scenario === "failed");
     }
+    if (scenario === "error before input") h.entries.push({ role: "assistant", stopReason: "error", content: [] });
+    h.entries.push({ role: "user", content: "New request" });
     h.entries.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] });
     h.handlers.agent_settled({ aborted: scenario === "aborted" }, h.ctx);
     assert.match(h.warnings.at(-1)!, /item 1.*Do not replay/);

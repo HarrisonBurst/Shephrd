@@ -182,7 +182,7 @@ try:
     if pi == 'manual':
         manual_workflow()
         sys.exit(0)
-    if os.environ.get('WORKFLOW') == 'persistent':
+    if os.environ.get('WORKFLOW') in ('persistent', 'interrupted'):
         send(b'/shephrd persistent on\r')
         wait(lambda: b'Persistent on' in screen)
         send(b'/skill:shephrd DelegatePair\r')
@@ -192,6 +192,18 @@ try:
         wait(lambda: b'1 unread' in screen)
         assert len(path('calls').read_text().splitlines()) == 2
         path('finish').touch()
+        if os.environ['WORKFLOW'] == 'interrupted':
+            db = sqlite3.connect('file:.local/state/shephrd/shephrd.db?mode=ro', uri=True)
+            outcomes = []
+            for phase in ('before', 'after'):
+                wait(lambda: path(phase).exists())
+                send(b'ChatNow\r')
+                wait(lambda: b'Retrieved' in screen and not inbox())
+                wait(lambda: b'unconfirmed' in screen or db.execute("SELECT count(*) FROM inbox_items WHERE read_rev != ''").fetchone()[0] > len(outcomes))
+                outcomes.append((phase, b'unconfirmed' in screen, db.execute("SELECT state, read_rev FROM inbox_items ORDER BY id DESC LIMIT 1").fetchone()))
+                path('.fakeharness/next').touch()
+            assert all(not warning and state == 'acked' and rev for _, warning, (state, rev) in outcomes), outcomes
+            sys.exit(0)
         wait(lambda: b'Started verification.' in screen)
         path('.fakeharness/next').touch()
         wait(lambda: b'Verification passed.' in screen and not inbox())
@@ -209,13 +221,25 @@ try:
     send(b'Draft')
     wait(lambda: b'Draft' in screen)
     path('.fakeharness/go').touch()
-    wait(lambda: b'1 waiting on main' in screen and b'1 unread' in screen)
+    if os.environ['WORKFLOW'] == 'resolution':
+        wait(lambda: b'1 unread' in screen and len(inbox()) == 2)
+    else:
+        wait(lambda: b'1 waiting on main' in screen and b'1 unread' in screen)
     q = next(item for item in inbox() if item['task'] == 't_2')
     subprocess.check_output(['shephrd', 'task', 'escalate', 't_2', str(q['question']), '--rev', q['rev']])
     wait(lambda: b'1 awaiting you' in screen)
     assert b'QuartzPassed' not in screen and b'ApproveAmber' not in screen
     send(b'\x1b[17~')
     wait(lambda: b'ApproveAmber' in screen and b'QuartzPassed' in screen)
+    if os.environ['WORKFLOW'] == 'resolution':
+        question = next(item for item in inbox() if item['task'] == 't_2')
+        subprocess.check_output(['shephrd', 'task', 'send', 't_2', 'Approved', '--reply-to', str(question['question']), '--rev', question['rev']])
+        env = dict(os.environ, SHEPHRD_VIEWER_FILE=os.environ['SHEPHRD_PI_PASSIVE_FILE'])
+        view = json.loads(subprocess.check_output(['shephrd', 'inbox', 'view'], env=env))
+        answered = next(item for item in view['items'] if item['id'] == question['id'])
+        assert answered['decision'] == 'answered' and not answered['unread'], answered
+        assert any(item['task'] == 't_1' and item['unread'] for item in view['items'])
+        sys.exit(0)
     send(b'\x1b')
     time.sleep(.2)
     send(b'Continued')

@@ -93,7 +93,7 @@ func TestInboxActivation(t *testing.T) {
 				}
 				for _, item := range view.Items {
 					read := item.ID == 39 && evidence == "read" || item.ID == 45 && marked
-					unread := item.ID == 42 || item.ID == 44 && evidence != "none" || item.ID == 45 && !marked
+					unread := item.ID == 44 && evidence != "none" || item.ID == 45 && !marked
 					pending := item.ID != 40 && item.ID != 45
 					if item.Unread == nil || *item.Unread != unread || item.Read != read || item.Pending != pending {
 						t.Fatalf("want unread=%t read=%t pending=%t: %+v", unread, read, pending, item)
