@@ -2,6 +2,18 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { appendFileSync, existsSync } from "node:fs";
 
 export default function(pi) {
+  if (process.env.WORKFLOW === "interrupted") {
+    async function queue(ctx, phase) {
+      appendFileSync(phase, "ready");
+      while (!ctx.hasPendingMessages()) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    pi.on("tool_call", (event, ctx) => {
+      if (event.toolCallId === "first") return queue(ctx, "before");
+    });
+    pi.on("tool_result", (event, ctx) => {
+      if (event.toolCallId === "second") return queue(ctx, "after");
+    });
+  }
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   pi.registerProvider("fixture", {
     api: "offline", baseUrl: "offline", apiKey: "offline",

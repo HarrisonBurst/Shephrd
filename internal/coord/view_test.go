@@ -105,7 +105,7 @@ func TestInboxViewRead(t *testing.T) {
 		t.Fatalf("stale: %v", err)
 	}
 	item = snapshot(t, second).Items[0]
-	if item.Open || item.Read || !*item.Unread || item.Decision != "answered" {
+	if item.Open || item.Read || *item.Unread || item.Decision != "answered" {
 		t.Fatalf("reply: %+v", item)
 	}
 	if err := mark(main.String()); err != nil {
