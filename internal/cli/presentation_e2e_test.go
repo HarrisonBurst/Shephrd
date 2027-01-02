@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"shephrd/internal/execution"
 	"shephrd/internal/testkit"
 )
 
@@ -262,19 +263,42 @@ func TestUnreportedPresentedRunGetsInspectionGraceAndNudge(t *testing.T) {
 	if panes := herdrPanes(env); panes[0]["closed"] == true {
 		t.Fatalf("unreported turn closed during inspection grace: %v", panes)
 	}
-	deadline := time.Now().Add(40 * time.Second)
-	for time.Now().Before(deadline) && !herdrPanes(env)[0]["closed"].(bool) {
-		time.Sleep(100 * time.Millisecond)
-	}
-	if panes := herdrPanes(env); panes[0]["closed"] != true {
-		t.Fatalf("daemon did not supersede the held terminal: %v", panes)
-	}
+	expireInspection(t, env)
+	env.Eventually("the daemon to supersede the held terminal", func() bool {
+		return herdrPanes(env)[0]["closed"] == true
+	})
+	waitForHeldNudge(t, env)
+}
+
+func waitForHeldNudge(t *testing.T, env *testkit.Env) {
+	t.Helper()
 	env.Eventually("the nudge terminal hint", func() bool {
 		shown, _ := os.ReadFile(filepath.Join(env.Home, ".fakeherdr", "p2.log"))
 		return strings.Contains(string(shown), "shephrd task log t_1")
 	})
-	time.Sleep(32 * time.Second)
+	expireInspection(t, env)
 	waitStateFromDaemon(t, env, "t_1", "held")
+}
+
+func expireInspection(t *testing.T, env *testkit.Env) {
+	t.Helper()
+	dir := launchRun(env)["dir"].(string)
+	var record execution.ExitRecord
+	env.Eventually("the supervisor exit record", func() bool {
+		var ok bool
+		record, ok = execution.ReadExit(dir)
+		return ok
+	})
+	record.Time = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	body, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := execution.ExitPath(dir)
+	fixtureFile(t, path+".aged", string(body), 0o600)
+	if err := os.Rename(path+".aged", path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTaskCloseWaitsForTheSupervisorBeforeReleasing(t *testing.T) {
@@ -336,8 +360,7 @@ func TestFailedHarnessStartKeepsItsTerminalForInspection(t *testing.T) {
 	input.Write([]byte("\n"))
 	input.Close()
 	env.StartDaemon()
-	time.Sleep(32 * time.Second)
-	waitStateFromDaemon(t, env, "t_1", "held")
+	waitForHeldNudge(t, env)
 }
 
 func TestStoppingAPresentedRunClosesItsPane(t *testing.T) {

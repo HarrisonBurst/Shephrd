@@ -88,10 +88,10 @@ func (f *forgeEnv) gh(t *testing.T, args ...string) {
 	}
 }
 
-func TestEmptyStdinPRTitleRefusedBeforePublication(t *testing.T) {
+func TestPublishPullRequestMetadataAndRetries(t *testing.T) {
 	t.Parallel()
 	f := withGitHub(t, "external", "merge")
-	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
+	f.OK("task", "create", "--repo", "api", "--title", "Fix API", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
 	f.WaitState("t_1", "done")
 	f.Run("", "task", "accept", "t_1", "--title", "-").Refusal(t, "usage")
@@ -104,14 +104,7 @@ func TestEmptyStdinPRTitleRefusedBeforePublication(t *testing.T) {
 	if landings := f.OK("task", "show", "t_1")["landings"].([]any); len(landings) != 0 {
 		t.Fatalf("empty title recorded publication: %v", landings)
 	}
-}
 
-func TestPublishPullRequestMetadataAndRetries(t *testing.T) {
-	t.Parallel()
-	f := withGitHub(t, "external", "merge")
-	f.OK("task", "create", "--repo", "api", "--title", "Fix API", "--objective", "Fix it")
-	f.OK("task", "start", "t_1")
-	f.WaitState("t_1", "done")
 	first := f.OK("task", "accept", "t_1", "--title", "Actual PR title", "--body", "Details for reviewers", "--draft", "--key", "initial")
 	if pr := first["pull_request"].(map[string]any); pr["ref"] != "1" || pr["state"] != "open" {
 		t.Fatalf("publication: %v", first)
@@ -173,18 +166,6 @@ func TestPublishDefaultsAndDiscoveredPullRequest(t *testing.T) {
 	last := f.pullRequests(t)[2]
 	if last["title"] != "t_3: Another change" || last["body"] != "Multiline description\nfrom stdin\n" || last["isDraft"] != false {
 		t.Fatalf("mixed default and supplied PR fields: %v", last)
-	}
-}
-
-func TestDraftPullRequestWaitsForReviewBeforeShephrdMerge(t *testing.T) {
-	t.Parallel()
-	f := withGitHub(t, "shephrd", "merge")
-	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
-	f.OK("task", "start", "t_1")
-	f.WaitState("t_1", "done")
-	out := f.OK("task", "accept", "t_1", "--draft")
-	if out["pending"] != "the pull request is a draft" || f.Task("t_1")["state"] != "done" {
-		t.Fatalf("draft was merged: %v", out)
 	}
 }
 
@@ -609,16 +590,23 @@ func TestExternalSquashRefusesUnprovenEvidence(t *testing.T) {
 	}
 }
 
-func TestShephrdMergesOnceThePullRequestIsMergeable(t *testing.T) {
+func TestShephrdWaitsForReviewAndMergeability(t *testing.T) {
 	t.Parallel()
 	f := withGitHub(t, "shephrd", "merge")
-	os.MkdirAll(filepath.Join(f.Home, ".fakegh"), 0o700)
-	os.WriteFile(filepath.Join(f.Home, ".fakegh", "blocked"), nil, 0o600)
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
 	f.WaitState("t_1", "done")
+	out := f.OK("task", "accept", "t_1", "--draft")
+	if out["pending"] != "the pull request is a draft" || f.Task("t_1")["state"] != "done" {
+		t.Fatalf("draft was merged: %v", out)
+	}
+	f.editPRs(t, func(prs []map[string]any) []map[string]any {
+		prs[0]["isDraft"] = false
+		return prs
+	})
+	f.forgeFlag(t, "blocked", "")
 	pending := f.OK("task", "accept", "t_1", "--key", "first")
-	if pending["pending"] == nil || pending["task"].(map[string]any)["state"] != "done" {
+	if pending["pending"] != "the pull request is blocked" || pending["task"].(map[string]any)["state"] != "done" {
 		t.Fatalf("delivery while checks are pending: %v", pending)
 	}
 	os.Remove(filepath.Join(f.Home, ".fakegh", "blocked"))
