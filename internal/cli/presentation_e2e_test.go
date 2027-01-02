@@ -208,6 +208,7 @@ func TestSessionsRunInAPresentation(t *testing.T) {
 }
 
 func TestAContinuationOpensANewTabAndResumesTheSession(t *testing.T) {
+	t.Parallel()
 	env := withHerdr(t)
 	env.AppendConfig("[timeouts]\nsettle = \"500ms\"")
 	env.Script(map[string][][]action{"t_1": {{{"report": []string{"question", "Which API version?"}}}}})
@@ -247,6 +248,7 @@ func TestReportedButLiveTurnKeepsItsTab(t *testing.T) {
 }
 
 func TestUnreportedPresentedRunGetsInspectionGraceAndNudge(t *testing.T) {
+	t.Parallel()
 	env := withHerdr(t)
 	env.Script(map[string][][]action{"t_1": {{{"exit": 0}}, {{"exit": 0}}}})
 	env.OK("task", "create", "--repo", "api", "--objective", "Work")
@@ -276,6 +278,7 @@ func TestUnreportedPresentedRunGetsInspectionGraceAndNudge(t *testing.T) {
 }
 
 func TestTaskCloseWaitsForTheSupervisorBeforeReleasing(t *testing.T) {
+	t.Parallel()
 	env := withHerdr(t)
 	env.AppendConfig("[repos.api.landing]\nmode = \"direct\"\nmethod = \"fast-forward\"")
 	env.OK("task", "create", "--repo", "api", "--objective", "Work")
@@ -301,6 +304,7 @@ func TestTaskCloseWaitsForTheSupervisorBeforeReleasing(t *testing.T) {
 }
 
 func TestFailedHarnessStartKeepsItsTerminalForInspection(t *testing.T) {
+	t.Parallel()
 	env := withHerdr(t)
 	env.Script(map[string][][]action{"t_1": {{{"exit": 0}}}})
 	dir := filepath.Join(env.Home, ".fakeherdr")

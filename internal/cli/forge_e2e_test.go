@@ -89,6 +89,7 @@ func (f *forgeEnv) gh(t *testing.T, args ...string) {
 }
 
 func TestEmptyStdinPRTitleRefusedBeforePublication(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "merge")
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -106,6 +107,7 @@ func TestEmptyStdinPRTitleRefusedBeforePublication(t *testing.T) {
 }
 
 func TestPublishPullRequestMetadataAndRetries(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "merge")
 	f.OK("task", "create", "--repo", "api", "--title", "Fix API", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -137,6 +139,7 @@ func TestPublishPullRequestMetadataAndRetries(t *testing.T) {
 }
 
 func TestPublishDefaultsAndDiscoveredPullRequest(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "merge")
 	f.OK("task", "create", "--repo", "api", "--title", "Fix API", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -174,6 +177,7 @@ func TestPublishDefaultsAndDiscoveredPullRequest(t *testing.T) {
 }
 
 func TestDraftPullRequestWaitsForReviewBeforeShephrdMerge(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "shephrd", "merge")
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -185,6 +189,7 @@ func TestDraftPullRequestWaitsForReviewBeforeShephrdMerge(t *testing.T) {
 }
 
 func TestStackedPullRequestsAndASquashMergeProvenByTheForge(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "squash")
 	f.OK("task", "create", "--repo", "api", "--objective", "Add the API")
 	f.OK("task", "create", "--repo", "api", "--objective", "Use the API", "--after", "t_1")
@@ -229,6 +234,7 @@ func TestStackedPullRequestsAndASquashMergeProvenByTheForge(t *testing.T) {
 }
 
 func TestStackedLandingAfterDeletedSquashParent(t *testing.T) {
+	t.Parallel()
 	for _, published := range []bool{false, true} {
 		name := "new child PR"
 		if published {
@@ -284,6 +290,7 @@ func TestStackedLandingAfterDeletedSquashParent(t *testing.T) {
 }
 
 func TestStackedFallbackRefusesUnprovedParent(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"missing branch unexplained", "sibling merged", "closed unmerged", "forge unavailable", "missing publication", "wrong parent PR", "content mismatch", "unrecorded child PR"} {
 		t.Run(variant, func(t *testing.T) {
 			f := withGitHub(t, "external", "squash")
@@ -360,6 +367,7 @@ func TestStackedFallbackRefusesUnprovedParent(t *testing.T) {
 }
 
 func TestStackedFallbackRefusesAncestorBase(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "squash")
 	f.OK("task", "create", "--repo", "api", "--objective", "Ancestor")
 	f.OK("task", "create", "--repo", "api", "--objective", "Parent", "--after", "t_1")
@@ -378,6 +386,7 @@ func TestStackedFallbackRefusesAncestorBase(t *testing.T) {
 }
 
 func TestStackedChildSquashProvesOnlyItsSealedDelta(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "squash")
 	f.OK("task", "create", "--repo", "api", "--objective", "Parent")
 	f.OK("task", "create", "--repo", "api", "--objective", "Child", "--after", "t_1")
@@ -453,6 +462,7 @@ func (f *forgeEnv) checkoutMain(t *testing.T) {
 }
 
 func TestExternalSquashWithMovedHeadClosesByArtifactDelta(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "squash")
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -487,6 +497,7 @@ func TestExternalSquashWithMovedHeadClosesByArtifactDelta(t *testing.T) {
 }
 
 func TestExternalSquashWithDeletedHeadCloses(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "squash")
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -498,6 +509,7 @@ func TestExternalSquashWithDeletedHeadCloses(t *testing.T) {
 }
 
 func TestSingleCommitRebaseWithExactDelta(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "rebase")
 	f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
 	f.OK("task", "start", "t_1")
@@ -517,6 +529,7 @@ func TestSingleCommitRebaseWithExactDelta(t *testing.T) {
 }
 
 func TestMultiCommitRebaseWithoutRangeEvidenceRefused(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "external", "rebase")
 	f.Script(map[string][][]map[string]any{"t_1": {{
 		{"work": "first change"}, {"work": "second change"}, {"report": []string{"result", "done"}},
@@ -530,6 +543,7 @@ func TestMultiCommitRebaseWithoutRangeEvidenceRefused(t *testing.T) {
 }
 
 func TestExternalSquashRefusesUnprovenEvidence(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"no record", "unreadable", "closed", "wrong artifact", "wrong PR", "wrong URL", "no carrier", "unreachable", "extra", "omitted", "changed"} {
 		t.Run(variant, func(t *testing.T) {
 			f := withGitHub(t, "external", "squash")
@@ -596,6 +610,7 @@ func TestExternalSquashRefusesUnprovenEvidence(t *testing.T) {
 }
 
 func TestShephrdMergesOnceThePullRequestIsMergeable(t *testing.T) {
+	t.Parallel()
 	f := withGitHub(t, "shephrd", "merge")
 	os.MkdirAll(filepath.Join(f.Home, ".fakegh"), 0o700)
 	os.WriteFile(filepath.Join(f.Home, ".fakegh", "blocked"), nil, 0o600)
