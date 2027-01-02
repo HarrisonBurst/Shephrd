@@ -8,36 +8,45 @@ import (
 	"strings"
 	"testing"
 
+	"shephrd/internal/execution"
+	"shephrd/internal/fault"
 	"shephrd/internal/testkit"
 )
 
+func TestDirtyWorktreeRelease(t *testing.T) {
+	for _, name := range []string{"README.md", "scratch", "nested/.git/private"} {
+		t.Run(name, func(t *testing.T) {
+			repo := testkit.GitRepo(t, "api")
+			base := testkit.Git(t, repo, "rev-parse", "HEAD")
+			ws := filepath.Join(filepath.Dir(repo), "worktree")
+			testkit.Git(t, repo, "worktree", "add", "-qb", "work", ws, base)
+			path := filepath.Join(ws, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeReleaseFile(t, ws, name, "keep me")
+			err := execution.ReleaseWorkspace(execution.RemoveRequest{Repo: repo, Path: ws, Branch: "work", Base: base})
+			if err == nil || fault.As(err).Kind != "workspace_dirty" || mustRead(t, path) != "keep me" {
+				t.Fatalf("expected dirty worktree to be retained: %v", err)
+			}
+		})
+	}
+}
+
 func TestRecordedSquashWorkspaceRelease(t *testing.T) {
-	for _, change := range []string{"clean", "tracked", "untracked", "ignored", "private commit", "nested metadata"} {
+	for _, change := range []string{"clean", "ignored", "private commit"} {
 		t.Run(change, func(t *testing.T) {
 			f := withGitHub(t, "external", "squash")
 			writeReleaseFile(t, f.clone, ".gitignore", "private.env\n")
 			testkit.Git(t, f.clone, "add", ".gitignore")
 			testkit.Git(t, f.clone, "commit", "-qm", "Ignore local settings")
 			testkit.Git(t, f.clone, "push", "origin", "main")
-			f.OK("task", "create", "--repo", "api", "--objective", "Fix it")
-			workspace := f.OK("task", "start", "t_1")["attempt"].(map[string]any)["workspace"].(string)
-			f.WaitState("t_1", "done")
-			f.OK("task", "accept", "t_1")
-			f.gh(t, "pr", "merge", "1", "--repo", f.origin, "--squash")
+			workspace := f.startSquashForRelease(t)
 			switch change {
-			case "tracked":
-				writeReleaseFile(t, workspace, ".gitignore", "changed\n")
-			case "untracked":
-				writeReleaseFile(t, workspace, "scratch", "keep me")
 			case "ignored":
 				writeReleaseFile(t, workspace, "private.env", "keep me")
 			case "private commit":
 				testkit.Git(t, workspace, "commit", "--allow-empty", "-qm", "Local only, same tree")
-			case "nested metadata":
-				if err := os.MkdirAll(filepath.Join(workspace, "nested", ".git"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				writeReleaseFile(t, workspace, "nested/.git/private", "not listed by Git status")
 			}
 			head := testkit.Git(t, workspace, "rev-parse", "HEAD")
 			out := f.OK("task", "verify", "t_1")
